@@ -54,6 +54,7 @@ interface RenderCalendarContentProps {
     categories: Category[];
     toggleCategoryVisible: (categoryId: number) => void;
     toggleCategoryInStats: (categoryId: number) => void;
+    setCategoryInCalendarAndStats: (categoryId: number, enabled: boolean) => void;
     allCategoriesInCal: boolean;
     allCategoriesInStats: boolean;
     toggleAllCategoriesVisible: () => void;
@@ -99,6 +100,7 @@ export default function RenderCalendarContent({
     categories,
     toggleCategoryVisible,
     toggleCategoryInStats,
+    setCategoryInCalendarAndStats,
     allCategoriesInCal,
     allCategoriesInStats,
     toggleAllCategoriesVisible,
@@ -701,6 +703,7 @@ export default function RenderCalendarContent({
                 onToggleIsolate: () => isolation.toggleCategory(category.id),
                 onToggleCal: () => toggleCategoryVisible(category.id),
                 onToggleStats: () => toggleCategoryInStats(category.id),
+                onSetBoth: (enabled) => setCategoryInCalendarAndStats(category.id, enabled),
             })),
         },
         ...(calendarDevices.length > 0 ? [{

@@ -6,6 +6,34 @@ import LeftSideBar from "./LeftSideBar";
 
 afterEach(cleanup);
 
+it.each([
+    [true, true, false],
+    [false, false, true],
+    [true, false, true],
+    [false, true, true],
+])("sets both category filters together from Calendar %s and Stats %s", async (inCal, inStats, enabled) => {
+    const onSetBoth = vi.fn();
+    const onToggleCal = vi.fn();
+    const onToggleStats = vi.fn();
+    render(<LeftSideBar collapsed={false} onToggleCollapsed={() => undefined} sections={[{
+        key: "categories", title: "Categories", items: [{
+            key: "1", name: "Miscellaneous", color: "purple", inCal, inStats, onSetBoth, onToggleCal, onToggleStats,
+        }],
+    }]}/>);
+
+    await userEvent.click(screen.getByText("Miscellaneous"));
+    expect(onSetBoth).toHaveBeenCalledExactlyOnceWith(enabled);
+    expect(onToggleCal).not.toHaveBeenCalled();
+    expect(onToggleStats).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", {name: "Show Miscellaneous in week view"}));
+    expect(onToggleCal).toHaveBeenCalledOnce();
+    expect(onToggleStats).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", {name: "Include Miscellaneous in statistics"}));
+    expect(onToggleStats).toHaveBeenCalledOnce();
+    expect(onSetBoth).toHaveBeenCalledOnce();
+});
+
 it("expands manual subcategories without changing their visibility", async () => {
     const toggleParentCal = vi.fn();
     const toggleChildCal = vi.fn();

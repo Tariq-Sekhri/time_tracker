@@ -23,6 +23,7 @@ export type SidebarSource = SidebarToggleState & {
     parentKey?: string;
     isolated?: boolean;
     onToggleIsolate?: () => void;
+    onSetBoth?: (enabled: boolean) => void;
     onEdit?: (anchor: HTMLElement) => void;
     /** Higher sorts first among sources in the same on/off group (categories only). */
     priority?: number;
@@ -223,6 +224,10 @@ function ColourRow({source, expanded, onToggleExpanded}: { source: SidebarSource
     const bothOn = source.inCal && source.inStats;
     const toggleBoth = () => {
         if (source.disabled) return;
+        if (source.onSetBoth) {
+            source.onSetBoth(!bothOn);
+            return;
+        }
         if (source.inCal === bothOn) source.onToggleCal();
         if (source.inStats === bothOn) source.onToggleStats();
     };

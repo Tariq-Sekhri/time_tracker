@@ -598,11 +598,11 @@ export default function Calendar({setCurrentView, trayOpenCount}: {
     };
 
 
-    const toggleCategory = useCallback(
-        async (categoryId: number, field: "is_visible" | "in_stats") => {
+    const updateCategoryFilters = useCallback(
+        async (categoryId: number, getPatch: (category: Category) => Partial<Pick<Category, "is_visible" | "in_stats">>) => {
             const cat = queryClient.getQueryData<Category[]>(["categories"])?.find((c) => c.id === categoryId);
             if (!cat) return;
-            const updated = {...cat, [field]: !cat[field]};
+            const updated = {...cat, ...getPatch(cat)};
             queryClient.setQueryData<Category[]>(["categories"], (old) =>
                 old?.map((c) => (c.id === categoryId ? updated : c))
             );
@@ -617,13 +617,13 @@ export default function Calendar({setCurrentView, trayOpenCount}: {
     );
 
     const toggleCategoryVisible = useCallback(
-        (categoryId: number) => toggleCategory(categoryId, "is_visible"),
-        [toggleCategory]
+        (categoryId: number) => updateCategoryFilters(categoryId, (cat) => ({is_visible: !cat.is_visible})),
+        [updateCategoryFilters]
     );
 
     const toggleCategoryInStats = useCallback(
-        (categoryId: number) => toggleCategory(categoryId, "in_stats"),
-        [toggleCategory]
+        (categoryId: number) => updateCategoryFilters(categoryId, (cat) => ({in_stats: !cat.in_stats})),
+        [updateCategoryFilters]
     );
 
     const allCategoriesInCal = useMemo(
@@ -1066,6 +1066,10 @@ export default function Calendar({setCurrentView, trayOpenCount}: {
                             categories={categories}
                             toggleCategoryVisible={(id) => { isolation.clearCategory(); toggleCategoryVisible(id); }}
                             toggleCategoryInStats={(id) => { isolation.clearCategory(); toggleCategoryInStats(id); }}
+                            setCategoryInCalendarAndStats={(id, enabled) => {
+                                isolation.clearCategory();
+                                void updateCategoryFilters(id, () => ({is_visible: enabled, in_stats: enabled}));
+                            }}
                             allCategoriesInCal={allCategoriesInCal}
                             allCategoriesInStats={allCategoriesInStats}
                             toggleAllCategoriesVisible={() => { isolation.clearCategory(); toggleAllCategoriesVisible(); }}
