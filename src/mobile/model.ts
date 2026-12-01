@@ -62,3 +62,21 @@ export function calendarBlocks(logs: MobileLog[], start: number, end: number, se
     }
     return merged.filter(block => block.activeSeconds >= settings.min_timeblock_duration);
 }
+
+export const CALENDAR_MIN_BLOCK_HEIGHT_PX = {day: 14, week: 28} as const;
+
+/** Minimum active duration needed for a block to stay readable at the current view density and zoom. */
+export function minCalendarBlockSeconds(view: "day" | "week", slotHeightPx: number, configuredMinSeconds: number): number {
+    const floor = Math.max(1, configuredMinSeconds);
+    const hourHeightPx = Math.max(1, slotHeightPx) * 2;
+    const visualMinSeconds = Math.round((CALENDAR_MIN_BLOCK_HEIGHT_PX[view] / hourHeightPx) * 3600);
+    return Math.max(floor, visualMinSeconds);
+}
+
+/** Hide blocks whose rendered height or active duration falls below the readable threshold for this view. */
+export function filterVisibleCalendarBlocks(blocks: Block[], view: "day" | "week", slotHeightPx: number, configuredMinSeconds: number): Block[] {
+    const minSeconds = minCalendarBlockSeconds(view, slotHeightPx, configuredMinSeconds);
+    const hourHeightPx = Math.max(1, slotHeightPx) * 2;
+    const minSpanSeconds = Math.round((CALENDAR_MIN_BLOCK_HEIGHT_PX[view] / hourHeightPx) * 3600);
+    return blocks.filter(block => block.activeSeconds >= minSeconds && (block.end - block.start) / 1000 >= minSpanSeconds);
+}

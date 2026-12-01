@@ -8,14 +8,17 @@ import {
     getLocalDeviceName,
     getServerIp,
     getSyncCountdown,
+    getSyncLevel,
     registerDevice,
     setIsTracking,
     setServerIp as persistServerIp,
+    setSyncLevel,
     reuploadAllLogs,
     syncNow,
     unsubscribeDevice,
     type Device,
     type DeviceRole,
+    type SyncLevel,
 } from "../api/sync.ts";
 import {ManagedServer} from "./ManagedServer.tsx";
 import {useToast} from "../Componants/Toast.tsx";
@@ -59,6 +62,11 @@ function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>})
         enabled: !isDemo,
     });
     const role = selectedRole ?? savedRole ?? "logger";
+    const syncLevelQuery = useQuery({
+        queryKey: ["sync", "level"],
+        queryFn: getSyncLevel,
+    });
+    const syncLevel = syncLevelQuery.data ?? "standard";
     const [deviceNameInput, setDeviceNameInput] = useState("");
     const [deviceNameInitialized, setDeviceNameInitialized] = useState(false);
     const [isChangingServer, setIsChangingServer] = useState(false);
@@ -123,6 +131,21 @@ function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>})
             setIsSyncing(false);
             void queryClient.invalidateQueries({queryKey: ["sync", "devices"]});
             showToast("Sync failed", "error", 5000, toErrorString(e));
+        },
+    });
+
+    const syncLevelMutation = useMutation({
+        mutationFn: setSyncLevel,
+        onSuccess: async (savedLevel) => {
+            queryClient.setQueryData(["sync", "level"], savedLevel);
+            await queryClient.invalidateQueries({queryKey: ["sync", "level"]});
+            showToast(savedLevel === "full" ? "Full sync enabled" : "Standard sync enabled", "success");
+            if (savedLevel === "full" && isRegistered && isActive && !isPreparingSync && !syncNowMutation.isPending && !isSyncing) {
+                syncNowMutation.mutate();
+            }
+        },
+        onError: (e: unknown) => {
+            showToast("Could not update sync level", "error", 5000, toErrorString(e));
         },
     });
 
@@ -516,6 +539,37 @@ function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>})
                                 {registerError ? (
                                     <div className="text-sm text-red-400">{registerError}</div>
                                 ) : null}
+                            </div>
+                        </section>
+
+                        <section className="bg-gray-900 rounded-lg border border-gray-800 overflow-hidden">
+                            <div className="px-5 py-4 border-b border-gray-800">
+                                <h2 className="text-lg font-semibold">Sync level</h2>
+                                <p className="text-sm text-gray-400 mt-0.5">
+                                    Choose what data is shared with the sync server.
+                                </p>
+                            </div>
+                            <div className="px-5 py-4 space-y-3">
+                                <label className="block space-y-1.5 text-sm">
+                                    <span className="text-xs font-medium uppercase tracking-wide text-gray-500 block">
+                                        Sync level
+                                    </span>
+                                    <select
+                                        aria-label="Sync level"
+                                        value={syncLevel}
+                                        disabled={syncLevelQuery.isLoading || syncLevelMutation.isPending}
+                                        onChange={(event) => syncLevelMutation.mutate(event.target.value as SyncLevel)}
+                                        className="w-full rounded border border-gray-700 bg-gray-800 px-3 py-2 text-white disabled:opacity-60"
+                                    >
+                                        <option value="standard">Standard · logs, AFK evidence, manual timers, and notes</option>
+                                        <option value="full">Full sync · also sync categories, matching rules, app groups, skipped apps, and grouping settings</option>
+                                    </select>
+                                </label>
+                                <p className="text-xs text-gray-400">
+                                    {syncLevel === "full"
+                                        ? "Full sync keeps categories, subcategories, regex matching rules, app groups, skipped apps, and calendar grouping settings synchronized across Full-sync devices."
+                                        : "Standard sync keeps activity logs, AFK evidence, manual timers, and notes synchronized without modifying your local rules or settings."}
+                                </p>
                             </div>
                         </section>
 

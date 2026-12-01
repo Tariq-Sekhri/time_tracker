@@ -89,14 +89,29 @@ pub async fn flip_lock_by_key(key: String) -> Result<(), Error> {
     crate::logger::Log::info(format!("Setting lock toggle requested key={key}"));
     let pool = db::get_pool().await?;
 
-    sqlx::query(
+    let mut tx = pool.begin().await?;
+    let result = sqlx::query(
         "UPDATE settings SET is_locked = CASE WHEN is_locked = 1 THEN 0 ELSE 1 END WHERE key = ?1",
     )
-    .bind(key)
-    .execute(&pool)
+    .bind(&key)
+    .execute(&mut *tx)
     .await?;
-
+    if result.rows_affected() > 0 && is_synced_setting_key(&key) {
+        crate::rules_sync::mark_local_rules_edited_tx(&mut tx).await?;
+    }
+    tx.commit().await?;
     Ok(())
+}
+
+fn is_synced_setting_key(key: &str) -> bool {
+    matches!(
+        key,
+        "calendarStartHour"
+            | "minLogDuration"
+            | "maxAttachDistance"
+            | "lookaheadWindow"
+            | "minDuration"
+    )
 }
 
 #[tauri::command]
@@ -104,10 +119,13 @@ pub async fn reset_val_by_key(key: String) -> Result<(), Error> {
     crate::logger::Log::info(format!("Setting reset requested key={key}"));
     let pool = db::get_pool().await?;
 
-    sqlx::query("UPDATE settings SET val = default_val WHERE key = ?1 AND is_locked = 0")
-        .bind(key)
+    let result = sqlx::query("UPDATE settings SET val = default_val WHERE key = ?1 AND is_locked = 0")
+        .bind(&key)
         .execute(&pool)
         .await?;
+    if result.rows_affected() > 0 && is_synced_setting_key(&key) {
+        crate::rules_sync::mark_local_rules_edited(&pool).await?;
+    }
 
     Ok(())
 }
@@ -147,11 +165,14 @@ pub async fn update_val_by_key(key: String, new_val: i32) -> Result<(), Error> {
         val = val.min(max);
     }
 
-    sqlx::query("UPDATE settings SET val = ?2 WHERE key = ?1 AND is_locked = 0")
+    let result = sqlx::query("UPDATE settings SET val = ?2 WHERE key = ?1 AND is_locked = 0")
         .bind(&key)
         .bind(val)
         .execute(&pool)
         .await?;
+    if result.rows_affected() > 0 && is_synced_setting_key(&key) {
+        crate::rules_sync::mark_local_rules_edited(&pool).await?;
+    }
 
     crate::logger::Log::info(format!("Setting saved key={key} value={val}"));
     Ok(())

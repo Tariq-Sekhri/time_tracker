@@ -13,6 +13,7 @@ mod managed_server;
 mod perf;
 mod sync;
 mod notes_sync;
+mod rules_sync;
 mod tray;
 
 use commands::{apply_update_cmd, check_update_cmd};
@@ -251,7 +252,7 @@ pub fn run() {
                         "Native emit",
                         app_handle.emit("sync_started", ()),
                     );
-                    match run_auto_sync_cycle().await {
+                    match run_auto_sync_cycle(&app_handle).await {
                         sync::AutoSyncResult::Skipped => {
                             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                             continue 'outer;
@@ -504,6 +505,8 @@ pub fn run() {
                     get_devices,
                     device_logs,
                     sync::sync_device_role,
+                    rules_sync::get_sync_level,
+                    rules_sync::set_sync_level,
                     get_server_ip,
                     set_server_ip,
                     managed_server::managed_server_status,

@@ -1,5 +1,5 @@
 import {describe, expect, it} from "vitest";
-import {calendarBlocks, clipLog, dateAtHour, dateValue, dayStart, logKey, nextDay, rangeFor} from "./model";
+import {calendarBlocks, clipLog, dateAtHour, dateValue, dayStart, filterVisibleCalendarBlocks, logKey, minCalendarBlockSeconds, nextDay, rangeFor, type Block} from "./model";
 import type {MobileLog, Settings} from "./api";
 
 const settings: Settings = {day_start_hour: 6, min_app_duration: 0, min_log_duration: 1,
@@ -59,5 +59,33 @@ describe("mobile calendar activity", () => {
         expect(blocks).toHaveLength(2);
         expect(blocks.map(b => b.id)).toEqual(["phone:1", "desktop:1"]);
         expect(logKey(log(7, 0, 1000, "app", "desktop"))).toBe("desktop:7");
+    });
+    it("scales minimum visible block thresholds across view density and zoom", () => {
+        expect(minCalendarBlockSeconds("week", 14, 300)).toBe(3600);
+        expect(minCalendarBlockSeconds("week", 28, 300)).toBe(1800);
+        expect(minCalendarBlockSeconds("week", 56, 300)).toBe(900);
+        expect(minCalendarBlockSeconds("week", 84, 300)).toBe(600);
+        expect(minCalendarBlockSeconds("day", 14, 300)).toBe(1800);
+        expect(minCalendarBlockSeconds("day", 28, 300)).toBe(900);
+        expect(minCalendarBlockSeconds("day", 56, 300)).toBe(450);
+        expect(minCalendarBlockSeconds("day", 84, 300)).toBe(300);
+        expect(minCalendarBlockSeconds("day", 56, 1200)).toBe(1200);
+    });
+    it("filters short and narrow-span blocks below the readable threshold", () => {
+        const block = (id: string, spanSec: number, activeSec: number): Block => ({
+            id, packageName: id, title: id, start: 0, end: spanSec * 1000,
+            activeSeconds: activeSec, logs: [],
+        });
+        const sample = [
+            block("ten", 600, 600),
+            block("twenty", 1200, 1200),
+            block("fortyFive", 2700, 2700),
+            block("narrowInflated", 600, 2000),
+            block("sparseLong", 2400, 400),
+        ];
+        expect(filterVisibleCalendarBlocks(sample, "day", 28, 300).map(b => b.id)).toEqual(["twenty", "fortyFive"]);
+        expect(filterVisibleCalendarBlocks(sample, "day", 56, 300).map(b => b.id)).toEqual(["ten", "twenty", "fortyFive", "narrowInflated"]);
+        expect(filterVisibleCalendarBlocks(sample, "week", 28, 300).map(b => b.id)).toEqual(["fortyFive"]);
+        expect(filterVisibleCalendarBlocks(sample, "week", 56, 300).map(b => b.id)).toEqual(["twenty", "fortyFive"]);
     });
 });

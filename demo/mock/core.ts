@@ -264,6 +264,7 @@ let manualProjects: Array<{id: number; name: string; parent_id: number | null; p
 let manualRules: Array<{id: number; manual_project_id: number; regex: string}> = [];
 let nextManualProjectId = 1;
 let notesState = {enabled: false, text: ""};
+let syncLevel: "standard" | "full" = "standard";
 
 let oauthClientId = DEMO_CLIENT_ID;
 let oauthClientSecret = DEMO_CLIENT_SECRET;
@@ -469,6 +470,7 @@ function seed() {
     manualRules = [];
     nextManualProjectId = 1;
     notesState = {enabled: false, text: ""};
+    syncLevel = "standard";
     nextManualTimeBlockId = 1;
     appMetadata = { ...DEMO_APP_METADATA_DEFAULTS };
     categories = DEMO_DEFAULT_CATEGORIES.map((c) => toDemoCategory({ ...c }));
@@ -1308,6 +1310,15 @@ export async function invoke<T>(
             if (typeof update.in_stats === "boolean") device.in_stats = update.in_stats;
             return null as T;
         }
+        case "sync_device_role":
+            return "logger" as T;
+        case "get_sync_level":
+            return syncLevel as T;
+        case "set_sync_level": {
+            const level = (a as { level?: string }).level === "full" ? "full" : "standard";
+            syncLevel = level;
+            return syncLevel as T;
+        }
         case "sync":
         case "sync_now":
             await emit("sync_started");
@@ -2140,7 +2151,7 @@ export async function invoke<T>(
                 ),
             })) as unknown as T;
         case "get_app_version":
-            return "1.14.1-demo" as unknown as T;
+            return "1.14.2-demo" as unknown as T;
         case "refresh_tray_menu":
             return null as T;
         case "check_update_cmd":

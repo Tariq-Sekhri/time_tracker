@@ -110,6 +110,61 @@ impl Segments {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn busy_writer_preserves_segments_and_resumes_without_filling_long_gaps() {
+        let dir =
+            std::env::temp_dir().join(format!("tracking-contention-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(dir.join("test.db"))
+                    .create_if_missing(true)
+                    .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+                    .busy_timeout(std::time::Duration::from_millis(25)),
+            )
+            .await
+            .unwrap();
+        crate::db::tables::log::create_table(&pool).await.unwrap();
+        sqlx::raw_sql(include_str!(
+            "../../migrations/0016_active_tracking_logs.sql"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut segments = Segments::default();
+        let activity = [activity("foreground", "Editor")];
+        segments
+            .record(&pool, "local", 100, &activity)
+            .await
+            .unwrap();
+        let writer = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let error = segments
+            .record(&pool, "local", 101, &activity)
+            .await
+            .unwrap_err();
+        assert!(crate::core::database_busy(&error));
+        writer.rollback().await.unwrap();
+        segments
+            .record(&pool, "local", 102, &activity)
+            .await
+            .unwrap();
+        assert_eq!(rows(&pool).await, vec![(1, "Editor".into(), 100, 2)]);
+        segments
+            .record(&pool, "local", 120, &activity)
+            .await
+            .unwrap();
+        assert_eq!(
+            rows(&pool).await,
+            vec![(1, "Editor".into(), 100, 2), (2, "Editor".into(), 120, 0)]
+        );
+        assert!(!crate::core::database_busy(&sqlx::Error::PoolTimedOut));
+        assert!(!crate::core::database_busy(&sqlx::Error::RowNotFound));
+        pool.close().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     async fn pool() -> SqlitePool {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)

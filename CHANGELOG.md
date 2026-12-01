@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.14.2] - 2026-12-01
+
+- Use Full Sync to share app rules, categories, and calendar grouping settings across devices connected to an updated sync server.
+- Click a category in the calendar sidebar to toggle its activity in both the calendar and statistics.
+- Keep tracking when a temporary database lock clears, and improve compatibility with restored databases.
+
 ## [1.14.1] - 2026-11-26
 
 - Fix high background CPU usage during automatic sync when AFK history is synced across devices.

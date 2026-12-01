@@ -5,6 +5,11 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 const STATE: &str = "notes_sync_v1";
+
+pub(crate) async fn clear_sync_state(tx: &mut sqlx::SqliteConnection) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM app_metadata WHERE key = ?").bind(STATE).execute(tx).await?;
+    Ok(())
+}
 #[derive(Default, Serialize, Deserialize)]
 struct State {
     server: String,

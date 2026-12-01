@@ -134,9 +134,25 @@ pub fn config() -> &'static InstanceConfig {
 }
 
 pub fn data_dir() -> PathBuf {
+    if let Some(dir) = regression_data_dir() {
+        return dir;
+    }
     dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(DATA_DIR_NAME)
+}
+
+pub(crate) fn regression_data_dir() -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(path) = std::env::var_os("TT_QA_DESKTOP_PROFILE") {
+        let path = PathBuf::from(path);
+        assert!(
+            path.is_absolute() && path.join(".time-tracker-regression").is_file(),
+            "Desktop regression requires a marked disposable profile"
+        );
+        return Some(path);
+    }
+    None
 }
 
 pub fn stable_data_dir() -> PathBuf {

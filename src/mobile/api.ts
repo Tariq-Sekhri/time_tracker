@@ -6,6 +6,43 @@ export type Settings = {
     notes_enabled: boolean; use_bar_usage_chart: boolean;
 };
 export type DeviceRole = "logger" | "consumer";
+export type SyncLevel = "standard" | "full";
+
+export type MobileCategory = {
+    id: number;
+    name: string;
+    priority: number;
+    color: string | null;
+    regex_enabled: boolean;
+    is_visible: boolean;
+    in_stats: boolean;
+    parent_id: number | null;
+};
+
+export type MobileCategoryRegex = {
+    id: number;
+    category_id: number;
+    pattern: string;
+};
+
+export type MobileAppGroup = {
+    id: number;
+    name: string;
+    pattern: string;
+};
+
+export type MobileSkippedApp = {
+    id: number;
+    pattern: string;
+};
+
+export type MobileAppRules = {
+    unsupportedPatterns?: string[];
+    categories: MobileCategory[];
+    regexes: MobileCategoryRegex[];
+    appGroups: MobileAppGroup[];
+    skippedApps: MobileSkippedApp[];
+};
 
 export type MobileDevice = {
     role?: DeviceRole | "integration";
@@ -24,7 +61,7 @@ export type GoogleCalendarEvent = {id: string; title: string; start: string; end
 export type MobileState = {
     permissions: {usage: boolean; browser: boolean; media: boolean}; settings: Settings;
     googleCalendar?: {allowed: boolean; selected: string[]};
-    sync: {server: string | null; role?: DeviceRole; registered: boolean; active: boolean; uuid: string | null; name: string; nextSyncSeconds: number | null};
+    sync: {server: string | null; role?: DeviceRole; syncLevel?: SyncLevel; registered: boolean; active: boolean; uuid: string | null; name: string; nextSyncSeconds: number | null; readOnly?: boolean; hasLocalChanges?: boolean};
     devices?: MobileDevice[];
     manualEntries: (Timer & {end_time: number; synced: boolean})[];
     timer: Timer | null; timerStatus: string; projects: {name: string; color: string}[];
@@ -46,23 +83,39 @@ type Requests = {
     permission: [{kind: "usage" | "browser" | "media"}, null];
     "calendar.permission": [undefined, null];
     "calendar.sources": [undefined, {key: string; name: string; account: string}[]];
+    "calendar.desktopProfile": [undefined, string | null];
     "calendar.select": [{key: string; selected: boolean}, null];
     "calendar.events": [{startMs: number; endMs: number; firstDay: string; endDay: string}, GoogleCalendarEvent[]];
     "settings.save": [Partial<Settings>, null];
     "skipped.list": [undefined, {id: number; pattern: string}[]];
     "skipped.count": [{pattern: string}, number];
     "skipped.add": [{pattern: string}, number];
+    "skipped.update": [{id: number; pattern: string}, null];
     "skipped.delete": [{id: number}, null];
     "skipped.clear": [undefined, null];
+    "rules.get": [undefined, MobileAppRules];
+    "rules.category.create": [{name: string; priority?: number; color?: string | null; parent_id?: number | null; regex_enabled?: boolean; is_visible?: boolean; in_stats?: boolean}, number];
+    "rules.category.update": [{id: number; name: string; priority: number; color?: string | null; regex_enabled?: boolean; is_visible?: boolean; in_stats?: boolean}, null];
+    "rules.category.delete": [{id: number; cascade?: boolean}, null];
+    "rules.regex.create": [{category_id: number; pattern: string}, number];
+    "rules.regex.update": [{id: number; category_id: number; pattern: string}, null];
+    "rules.regex.delete": [{id: number}, null];
+    "rules.group.create": [{name: string; pattern: string}, number];
+    "rules.group.update": [{id: number; name: string; pattern: string}, null];
+    "rules.group.delete": [{id: number}, null];
     "log.delete": [{id: number; device_uuid?: string | null; is_remote?: boolean}, null];
     "sync.check": [{server: string}, string];
+    "sync.setLevel": [{level: SyncLevel}, SyncLevel];
     "sync.change": [undefined, null];
     "sync.register": [{name: string; role: DeviceRole}, string];
+    "sync.connectToken": [{token: string}, string];
     "sync.approval": [undefined, string];
     "sync.now": [undefined, string];
     "sync.reupload": [undefined, string];
+    "sync.resetLocal": [undefined, string];
     "sync.devices": [undefined, MobileDevice[]];
     "sync.subscribe": [{uuid: string; name?: string}, {downloaded: number}];
+    "sync.subscribeAll": [undefined, {subscribed: number; downloaded: number}];
     "sync.unsubscribe": [{uuid: string}, null];
     "device.update": [{uuid: string; in_cal?: boolean; in_stats?: boolean}, null];
     "timer.save": [{title: string; project: string | null}, null];

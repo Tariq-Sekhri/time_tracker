@@ -57,6 +57,15 @@ function AppInner() {
     // Manual timers started, edited, or stopped on other devices arrive from the sync server.
     useEffect(() => {
         const unlisteners = [
+            listen("app-rules-changed", () => {
+                for (const key of [
+                    "categories", "cat_regex", "app_groups", "skipped_apps", "settings", "matchingCategoryRules",
+                    "week", "week_app_filter", "logsForAppCalendar", "app_title_details",
+                    "week_statistics", "day_statistics", "range_statistics", "total_statistics", "category_app_logs",
+                ]) {
+                    void queryClient.invalidateQueries({queryKey: [key]});
+                }
+            }),
             // A remote timer may name a project this device had not seen yet.
             listen("manual-timer-changed", () => {
                 for (const key of ["runningManualTimer", "manualCategories", "manualProjects"]) {

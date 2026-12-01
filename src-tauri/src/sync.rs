@@ -169,6 +169,8 @@ pub(crate) async fn connect_server(address: &str) -> Result<(), Error> {
             .execute(&mut *tx).await?;
         sqlx::query("DELETE FROM app_metadata WHERE key = 'manual_entries_cursor_v1'")
             .execute(&mut *tx).await?;
+        crate::rules_sync::clear_sync_state(&mut tx).await?;
+        crate::notes_sync::clear_sync_state(&mut tx).await?;
     }
     sqlx::query("INSERT OR REPLACE INTO app_metadata(key,value) VALUES (?,?)")
         .bind(SERVER_IP).bind(&address).execute(&mut *tx).await?;
@@ -494,7 +496,7 @@ pub enum AutoSyncResult {
     Completed { errors: Vec<String> },
 }
 
-pub async fn run_auto_sync_cycle() -> AutoSyncResult {
+pub async fn run_auto_sync_cycle(app: &AppHandle) -> AutoSyncResult {
     if !crate::instance::SYNC_ENABLED {return AutoSyncResult::Skipped;}
     let _cycle_guard = sync_cycle_lock().lock().await;
     let Ok(registered) = is_registered_for_sync().await else {
@@ -514,7 +516,7 @@ pub async fn run_auto_sync_cycle() -> AutoSyncResult {
     crate::logger::Log::info("Sync cycle started");
     let mut perf = crate::perf::Perf::new("sync_cycle");
     let mut errors = Vec::new();
-    if let Err(e) = sync_impl().await {
+    if let Err(e) = sync_impl(app).await {
         errors.push(format!("sync: {}", e));
     }
     perf.stage("upload");
@@ -540,7 +542,7 @@ pub async fn sync_now(app: AppHandle) -> Result<(), Error> {
         return Err(Error::new(anyhow!("Initial log upload still in progress")));
     }
     let _ = crate::logger::Log::result("Native emit", app.emit("sync_started", ()));
-    match run_auto_sync_cycle().await {
+    match run_auto_sync_cycle(&app).await {
         AutoSyncResult::Skipped => {
             return Err(Error::new(anyhow!("Device not registered")));
         }
@@ -570,13 +572,13 @@ pub async fn get_sync_countdown() -> Result<Option<i64>, Error> {
 }
 
 #[tauri::command]
-pub async fn sync() -> Result<(), Error> {
+pub async fn sync(app: AppHandle) -> Result<(), Error> {
     ensure_sync_enabled()?;
     let _cycle_guard = sync_cycle_lock().lock().await;
-    sync_impl().await
+    sync_impl(&app).await
 }
 
-async fn sync_impl() -> Result<(), Error> {
+async fn sync_impl(app: &AppHandle) -> Result<(), Error> {
     ensure_sync_enabled()?;
     crate::logger::Log::debug("Sync upload phase started");
     if !is_registered_for_sync().await? {
@@ -597,7 +599,8 @@ async fn sync_impl() -> Result<(), Error> {
         }
     };
     if device.role == DeviceRole::Consumer {
-        return crate::notes_sync::sync(&device.uuid, &token, &server_ip).await;
+        crate::notes_sync::sync(&device.uuid, &token, &server_ip).await?;
+        return sync_rules(app, &device.uuid, &token, &server_ip).await;
     }
     let logs = get_logs_for_sync().await?;
     perf.stage("load_logs");
@@ -627,10 +630,18 @@ async fn sync_impl() -> Result<(), Error> {
         set_last_sync_id(&device.uuid, max).await?;
     }
     crate::notes_sync::sync(&device.uuid, &token, &server_ip).await?;
+    sync_rules(app, &device.uuid, &token, &server_ip).await?;
     upload_afk_evidence(&device.uuid, &token, &server_ip, false).await?;
     perf.stage("finalize");
     perf.done();
 
+    Ok(())
+}
+
+async fn sync_rules(app: &AppHandle, device: &str, token: &str, server: &str) -> Result<(), Error> {
+    if crate::rules_sync::sync(device, token, server).await? {
+        let _ = crate::logger::Log::result("Native emit", app.emit("app-rules-changed", ()));
+    }
     Ok(())
 }
 

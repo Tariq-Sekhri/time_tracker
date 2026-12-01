@@ -26,6 +26,10 @@ const DEFAULT_SKIPPED_APPS: [&str; 7] = [
     "^Program Manager$",
 ];
 
+pub(crate) fn is_default_skipped_app(pattern: &str) -> bool {
+    DEFAULT_SKIPPED_APPS.contains(&pattern)
+}
+
 pub async fn create_table(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS skipped_apps (
@@ -103,6 +107,7 @@ pub async fn insert_skipped_app_and_delete_logs(new_app: NewSkippedApp) -> Resul
         .await?;
     tx.commit().await?;
     perf.stage("insert_commit");
+    crate::rules_sync::mark_local_rules_edited(&pool).await?;
     perf.done();
     let id = result.last_insert_rowid();
 
@@ -120,6 +125,7 @@ pub async fn update_skipped_app_by_id(skipped_app: SkippedApp) -> Result<(), Err
     )
     .execute(&pool)
     .await?;
+    crate::rules_sync::mark_local_rules_edited(&pool).await?;
     Ok(())
 }
 
@@ -129,6 +135,7 @@ pub async fn delete_skipped_app_by_id(id: i32) -> Result<(), Error> {
     sqlx::query!("DELETE FROM skipped_apps WHERE id = ?1", id)
         .execute(&pool)
         .await?;
+    crate::rules_sync::mark_local_rules_edited(&pool).await?;
     Ok(())
 }
 
@@ -162,6 +169,7 @@ pub async fn restore_default_skipped_apps() -> Result<(), Error> {
             .await?;
     }
     tx.commit().await?;
+    crate::rules_sync::mark_local_rules_edited(&pool).await?;
 
     Ok(())
 }

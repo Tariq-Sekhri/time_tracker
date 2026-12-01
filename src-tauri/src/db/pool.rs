@@ -165,7 +165,7 @@ pub fn get_db_path() -> PathBuf {
 }
 
 pub async fn refresh_dev_database() -> Result<(), sqlx::Error> {
-    if !cfg!(debug_assertions) { return Ok(()); }
+    if !cfg!(debug_assertions) || crate::instance::regression_data_dir().is_some() { return Ok(()); }
     let source = dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("time-tracker").join("app.db");
     if !db_file_has_data(&source) {
         crate::logger::Log::info("No production database to copy into dev mode");
@@ -408,30 +408,37 @@ async fn create_pool() -> Result<SqlitePool, sqlx::Error> {
         backup::create_daily_backup().map_err(sqlx::Error::Io)?;
     }
 
-    let connection_string = format!("sqlite://{}", db_path.display());
-    let connect_options = SqliteConnectOptions::from_str(&connection_string)
-        .map_err(|e| sqlx::Error::Configuration(e.into()))?
-        .create_if_missing(true)
-        .journal_mode(SqliteJournalMode::Wal)
-        .busy_timeout(Duration::from_secs(10));
     let pool = SqlitePoolOptions::new()
         .max_connections(10)
-        .connect_with(connect_options)
+        .connect_with(connect_options(&db_path)?)
         .await?;
-
-    run_migrations(&pool).await?;
-
-    run_schema_repair(&pool).await?;
-
-    // Also cover restored databases whose legacy migration checksum differs.
-    sqlx::raw_sql(include_str!("../../migrations/0014_afk_evidence.sql")).execute(&pool).await?;
-    sqlx::raw_sql(include_str!("../../migrations/0015_afk_sync.sql")).execute(&pool).await?;
-    sqlx::raw_sql(include_str!("../../migrations/0016_active_tracking_logs.sql")).execute(&pool).await?;
-    sqlx::raw_sql(include_str!("../../migrations/0018_afk_sync_indexes.sql")).execute(&pool).await?;
+    prepare_schema(&pool).await?;
 
     crate::logger::Log::info("Database ready; migrations and schema validation completed");
 
     Ok(pool)
+}
+
+fn connect_options(db_path: &Path) -> Result<SqliteConnectOptions, sqlx::Error> {
+    let connection_string = format!("sqlite://{}", db_path.display());
+    Ok(SqliteConnectOptions::from_str(&connection_string)
+        .map_err(|e| sqlx::Error::Configuration(e.into()))?
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .busy_timeout(Duration::from_secs(10)))
+}
+
+async fn prepare_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    run_migrations(pool).await?;
+
+    run_schema_repair(pool).await?;
+
+    // Also cover restored databases whose legacy migration checksum differs.
+    sqlx::raw_sql(include_str!("../../migrations/0014_afk_evidence.sql")).execute(pool).await?;
+    sqlx::raw_sql(include_str!("../../migrations/0015_afk_sync.sql")).execute(pool).await?;
+    sqlx::raw_sql(include_str!("../../migrations/0016_active_tracking_logs.sql")).execute(pool).await?;
+    sqlx::raw_sql(include_str!("../../migrations/0018_afk_sync_indexes.sql")).execute(pool).await?;
+    Ok(())
 }
 
 async fn run_schema_repair(pool: &SqlitePool) -> Result<(), sqlx::Error> {
@@ -507,6 +514,71 @@ mod tests {
         assert_eq!(values(&mut stable).await, vec![1, 2]);
         assert_eq!(std::fs::read_dir(target.parent().unwrap()).unwrap()
             .filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().contains("refresh-")).count(), 0);
+    }
+
+    async fn production_pool(path: &Path) -> SqlitePool {
+        SqlitePoolOptions::new().max_connections(2).connect_with(connect_options(path).unwrap()).await.unwrap()
+    }
+
+    async fn table_exists(pool: &SqlitePool, name: &str) -> bool {
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)")
+            .bind(name).fetch_one(pool).await.unwrap()
+    }
+
+    // Regression for 1af3382: a restored database whose migration history no longer
+    // matches stopped migrating, so tracking failed on the missing table.
+    #[tokio::test]
+    async fn checksum_mismatch_still_creates_tables_added_by_later_migrations() {
+        let path = temp_dir().join("app.db");
+        let pool = production_pool(&path).await;
+        prepare_schema(&pool).await.unwrap();
+        sqlx::query("INSERT INTO active_tracking_logs (device_uuid, id) VALUES ('desktop', 7)").execute(&pool).await.unwrap();
+        sqlx::raw_sql("DROP TABLE active_tracking_logs;
+            DELETE FROM _sqlx_migrations WHERE version >= 16;
+            UPDATE _sqlx_migrations SET checksum = x'00' WHERE version = (SELECT MIN(version) FROM _sqlx_migrations);")
+            .execute(&pool).await.unwrap();
+        pool.close().await;
+
+        let reopened = production_pool(&path).await;
+        let mismatch = sqlx::migrate!("./migrations").run(&reopened).await.unwrap_err();
+        assert!(migration_checksum_mismatch(&mismatch), "fixture must reproduce the checksum mismatch: {mismatch}");
+        prepare_schema(&reopened).await.unwrap();
+        assert!(table_exists(&reopened, "active_tracking_logs").await);
+        sqlx::query("INSERT INTO active_tracking_logs (device_uuid, id) VALUES ('desktop', 8)").execute(&reopened).await.unwrap();
+        // A second startup on the repaired file is a no-op rather than a failure.
+        prepare_schema(&reopened).await.unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM active_tracking_logs").fetch_one(&reopened).await.unwrap();
+        assert_eq!(count, 1);
+    }
+
+    // Regression for 59417a7 (native half): a temporary write lock held by another
+    // connection during startup must delay it, not fail it or lose either writer's data.
+    #[tokio::test]
+    async fn startup_waits_out_a_temporary_write_lock() {
+        let path = temp_dir().join("app.db");
+        let pool = production_pool(&path).await;
+        prepare_schema(&pool).await.unwrap();
+        pool.close().await;
+
+        let mut holder = open(&path).await;
+        sqlx::raw_sql("CREATE TABLE IF NOT EXISTS lock_probe (value INTEGER); BEGIN IMMEDIATE; INSERT INTO lock_probe VALUES (1);")
+            .execute(&mut holder).await.unwrap();
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            sqlx::raw_sql("COMMIT;").execute(&mut holder).await.unwrap();
+            holder
+        });
+
+        let started = std::time::Instant::now();
+        let reopened = production_pool(&path).await;
+        // The production connect options must wait for the lock instead of failing with SQLITE_BUSY.
+        sqlx::query("INSERT INTO lock_probe VALUES (2)").execute(&reopened).await.unwrap();
+        prepare_schema(&reopened).await.unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(1000), "startup did not contend for the lock");
+        drop(release.await.unwrap());
+        let probe: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM lock_probe").fetch_one(&reopened).await.unwrap();
+        assert_eq!(probe, 2, "a writer's row was lost");
+        assert!(table_exists(&reopened, "active_tracking_logs").await);
     }
 
 }

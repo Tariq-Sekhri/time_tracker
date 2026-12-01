@@ -421,6 +421,44 @@ fn find_seed_key(category_name: &str, regex: &str) -> Option<&'static str> {
     }
     None
 }
+
+pub(crate) fn is_default_seed_rule(cat_name: &str, pattern: &str) -> bool {
+    find_seed_key(cat_name, pattern).is_some()
+}
+
+pub(crate) async fn reconcile_default_seed_markers(
+    tx: &mut SqliteConnection,
+    applied_rules: &[(String, String)],
+) -> Result<(), sqlx::Error> {
+    sqlx::query("INSERT OR REPLACE INTO app_metadata (key, value) VALUES (?1, '1')")
+        .bind(DEFAULT_REGEX_SEED_VERSION)
+        .execute(&mut *tx)
+        .await?;
+    let present: std::collections::HashSet<(&str, &str)> = applied_rules
+        .iter()
+        .map(|(cat, pat)| (cat.as_str(), pat.as_str()))
+        .collect();
+    for (seed_key, category_name, regex) in DEFAULT_REGEXES {
+        let applied_key = format!("default_regex_applied_{seed_key}");
+        sqlx::query("INSERT OR REPLACE INTO app_metadata (key, value) VALUES (?1, '1')")
+            .bind(applied_key)
+            .execute(&mut *tx)
+            .await?;
+        let deleted_key = format!("default_regex_deleted_{seed_key}");
+        if present.contains(&(*category_name, *regex)) {
+            sqlx::query("DELETE FROM app_metadata WHERE key = ?1")
+                .bind(deleted_key)
+                .execute(&mut *tx)
+                .await?;
+        } else {
+            sqlx::query("INSERT OR REPLACE INTO app_metadata (key, value) VALUES (?1, '1')")
+                .bind(deleted_key)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    Ok(())
+}
 /// A rule belongs to exactly one target. Auto rules sort tracked windows when
 /// they are read; manual rules file Uncategorized manual entries when they are
 /// saved. The two lists never compete with each other.
@@ -559,13 +597,17 @@ pub async fn get_category_rules() -> Result<Vec<CategoryRule>, Error> {
 #[tauri::command]
 pub async fn insert_category_rule(rule: NewCategoryRule) -> Result<i64, Error> {
     let pool = db::get_pool().await?;
-    insert_rule(&pool, &rule).await
+    let id = insert_rule(&pool, &rule).await?;
+    crate::rules_sync::mark_local_rules_edited(&pool).await?;
+    Ok(id)
 }
 
 #[tauri::command]
 pub async fn update_category_rule(rule: CategoryRule) -> Result<(), Error> {
     let pool = db::get_pool().await?;
-    update_rule(&pool, &rule).await
+    update_rule(&pool, &rule).await?;
+    crate::rules_sync::mark_local_rules_edited(&pool).await?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -585,13 +627,17 @@ pub async fn apply_manual_rules() -> Result<u64, Error> {
 #[tauri::command]
 pub async fn insert_cat_regex(new_category_regex: NewCategoryRegex) -> Result<i64, Error> {
     let pool = db::get_pool().await?;
-    insert_rule(&pool, &NewCategoryRule {cat_id: Some(new_category_regex.cat_id), manual_project_id: None, regex: new_category_regex.regex}).await
+    let id = insert_rule(&pool, &NewCategoryRule {cat_id: Some(new_category_regex.cat_id), manual_project_id: None, regex: new_category_regex.regex}).await?;
+    crate::rules_sync::mark_local_rules_edited(&pool).await?;
+    Ok(id)
 }
 
 #[tauri::command]
 pub async fn update_cat_regex_by_id(cat_regex: CategoryRegex) -> Result<(), Error> {
     let pool = db::get_pool().await?;
-    update_rule(&pool, &CategoryRule {id: cat_regex.id, cat_id: Some(cat_regex.cat_id), manual_project_id: None, regex: cat_regex.regex}).await
+    update_rule(&pool, &CategoryRule {id: cat_regex.id, cat_id: Some(cat_regex.cat_id), manual_project_id: None, regex: cat_regex.regex}).await?;
+    crate::rules_sync::mark_local_rules_edited(&pool).await?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -630,6 +676,7 @@ pub async fn delete_cat_regex_by_id(id: i32) -> Result<(), Error> {
         .bind(id)
         .execute(&pool)
         .await?;
+    crate::rules_sync::mark_local_rules_edited(&pool).await?;
     Ok(())
 }
 

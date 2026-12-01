@@ -107,6 +107,46 @@ fn log_device_uuid(local_device_uuid: Option<String>) -> String {
     local_device_uuid.unwrap_or_else(|| PENDING_LOCAL_DEVICE_UUID.to_string())
 }
 
+fn database_busy(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Database(error) => error
+            .code()
+            .and_then(|code| code.parse::<i32>().ok())
+            // SQLite extended result codes retain the primary code in the low byte.
+            .is_some_and(|code| code & 0xff == 5),
+        _ => false,
+    }
+}
+
+#[derive(Default)]
+struct DatabaseContention {
+    started: Option<Instant>,
+    reported: Option<Instant>,
+}
+
+impl DatabaseContention {
+    fn waiting(&mut self) {
+        self.started.get_or_insert_with(Instant::now);
+        if self
+            .reported
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
+        {
+            Log::warn("Tracking database is busy; retrying automatically. Samples during the interruption may be missing.");
+            self.reported = Some(Instant::now());
+        }
+    }
+
+    fn recovered(&mut self) {
+        if let Some(started) = self.started.take() {
+            Log::info(format!(
+                "Tracking database available again after {:.1}s",
+                started.elapsed().as_secs_f64()
+            ));
+        }
+        self.reported = None;
+    }
+}
+
 pub async fn supervisor(app: AppHandle) {
     if cfg!(debug_assertions) {
         Log::info("Activity tracking disabled in dev mode");
@@ -118,8 +158,14 @@ pub async fn supervisor(app: AppHandle) {
     ));
     tokio::time::sleep(Duration::from_secs(10)).await;
     let mut last_error: Option<(String, Instant)> = None;
+    let mut contention = DatabaseContention::default();
     loop {
-        if let Err(e) = background_process().await {
+        if let Err(e) = background_process(&mut contention).await {
+            if e.0.downcast_ref::<sqlx::Error>().is_some_and(database_busy) {
+                contention.waiting();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
             let message = e.to_string();
             // Persist every failure; only the GUI notification is throttled.
             Log::error(format!("Tracking failed: {message}"));
@@ -150,7 +196,7 @@ pub async fn supervisor(app: AppHandle) {
 }
 
 #[cfg(not(target_os = "windows"))]
-async fn background_process() -> Result<(), Error> {
+async fn background_process(contention: &mut DatabaseContention) -> Result<(), Error> {
     let mut last_log_id: i64 = -1;
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -186,11 +232,12 @@ async fn background_process() -> Result<(), Error> {
                 Log::debug(format!("Tracking segment created id={last_log_id}"));
             }
         }
+        contention.recovered();
     }
 }
 
 #[cfg(target_os = "windows")]
-async fn background_process() -> Result<(), Error> {
+async fn background_process(contention: &mut DatabaseContention) -> Result<(), Error> {
     let mut collector = windows_media::Collector::default();
     let mut selector = media::Selector::default();
     let mut segments = segments::Segments::default();
@@ -254,9 +301,19 @@ async fn background_process() -> Result<(), Error> {
         }
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
         let device = log_device_uuid(get_local_device_uuid().await?);
-        segments
+        match segments
             .record(&crate::db::get_pool().await?, &device, now, &activities)
-            .await?;
+            .await
+        {
+            Ok(()) => contention.recovered(),
+            Err(error) if database_busy(&error) => {
+                // record rolls back without changing its in-memory segment state.
+                // Keep that state and take a fresh sample on the next tick. Do not
+                // attribute a long unobserved gap to the previous application.
+                contention.waiting();
+            }
+            Err(error) => return Err(error.into()),
+        }
     }
 }
 

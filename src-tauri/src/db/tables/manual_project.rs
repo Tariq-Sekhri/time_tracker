@@ -69,6 +69,7 @@ async fn save_category(pool: &SqlitePool, id: Option<i64>, name: &str, color: &s
     if let Some(id) = id {
         let result = sqlx::query("UPDATE manual_projects SET name = ?1 WHERE id = ?2").bind(name).bind(id).execute(&mut *tx).await.map_err(name_taken)?;
         if result.rows_affected() == 0 { return Err(anyhow::anyhow!("Project no longer exists").into()); }
+        crate::rules_sync::mark_local_rules_edited_tx(&mut tx).await?;
     }
     let key = format!("manual_category_color:{}", id.map(|id| id.to_string()).unwrap_or_else(|| "none".into()));
     sqlx::query("INSERT OR REPLACE INTO app_metadata (key, value) VALUES (?1, ?2)").bind(key).bind(color.to_ascii_lowercase()).execute(&mut *tx).await?;
@@ -224,15 +225,18 @@ async fn create_project(pool: &SqlitePool, name: &str, parent_id: Option<i64>) -
 pub async fn update_manual_project(id: i64, name: String) -> Result<(), Error> {
     let name = validate_name(&name)?;
     let pool = db::get_pool().await?;
+    let mut tx = pool.begin().await?;
     let result = sqlx::query("UPDATE manual_projects SET name = ?1 WHERE id = ?2")
         .bind(name)
         .bind(id)
-        .execute(&pool)
+        .execute(&mut *tx)
         .await
         .map_err(name_taken)?;
     if result.rows_affected() == 0 {
         return Err(anyhow::anyhow!("Project no longer exists").into());
     }
+    crate::rules_sync::mark_local_rules_edited_tx(&mut tx).await?;
+    tx.commit().await?;
     crate::manual_sync::projects_changed_locally();
     Ok(())
 }
@@ -308,6 +312,7 @@ async fn delete_project(pool: &SqlitePool, id: i64) -> Result<(), Error> {
                 .await?;
         }
     }
+    crate::rules_sync::mark_local_rules_edited_tx(&mut transaction).await?;
     transaction.commit().await?;
     Ok(())
 }

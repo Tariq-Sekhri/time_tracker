@@ -107,6 +107,7 @@ pub async fn insert_app_group(new_app_group: NewAppGroup) -> Result<i64, Error> 
         .bind(regex)
         .execute(&pool)
         .await?;
+    crate::rules_sync::mark_local_rules_edited(&pool).await?;
     Ok(result.last_insert_rowid())
 }
 
@@ -123,6 +124,7 @@ pub async fn update_app_group(app_group: AppGroup) -> Result<(), Error> {
     if result.rows_affected() == 0 {
         return Err(anyhow::anyhow!("App group {} does not exist", app_group.id).into());
     }
+    crate::rules_sync::mark_local_rules_edited(&pool).await?;
     Ok(())
 }
 
@@ -133,6 +135,7 @@ pub async fn delete_app_group(id: i32) -> Result<(), Error> {
         .bind(id)
         .execute(&pool)
         .await?;
+    crate::rules_sync::mark_local_rules_edited(&pool).await?;
     Ok(())
 }
 

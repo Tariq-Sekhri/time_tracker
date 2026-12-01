@@ -6,6 +6,8 @@ export type DeviceState =
 
 export type DeviceRole = "logger" | "consumer";
 
+export type SyncLevel = "standard" | "full";
+
 export type Device = {
     role?: DeviceRole | "integration";
     uuid: string;
@@ -67,6 +69,14 @@ export async function syncNow(): Promise<void> {
 
 export async function syncLogs(): Promise<void> {
     await invokeOrThrow("sync");
+}
+
+export async function getSyncLevel(): Promise<SyncLevel> {
+    return invokeOrThrow<SyncLevel>("get_sync_level");
+}
+
+export async function setSyncLevel(level: SyncLevel): Promise<SyncLevel> {
+    return invokeOrThrow<SyncLevel>("set_sync_level", { level });
 }
 
 export async function getDevices(): Promise<Device[]> {

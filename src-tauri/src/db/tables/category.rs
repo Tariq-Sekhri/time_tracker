@@ -143,7 +143,9 @@ fn name_taken(error: sqlx::Error) -> Error {
 #[tauri::command]
 pub async fn insert_category(new_category: NewCategory) -> Result<i64, Error> {
     let pool = db::get_pool().await?;
-    insert_into(&pool, new_category).await
+    let id = insert_into(&pool, new_category).await?;
+    crate::rules_sync::mark_local_rules_edited(&pool).await?;
+    Ok(id)
 }
 
 async fn insert_into(pool: &SqlitePool, new_category: NewCategory) -> Result<i64, Error> {
@@ -246,11 +248,20 @@ pub async fn update_category_by_id(cat: Category) -> Result<(), Error> {
     let pool = db::get_pool().await?;
     let current = get_category_by_id(cat.id).await.ok();
 
+    let mut rules_changed = true;
     if let Some(ref c) = current {
         if c.parent_id.is_some() && cat.name == FALLBACK_CATEGORY {
             return Err(anyhow::anyhow!("{FALLBACK_CATEGORY} cannot be a subcategory").into());
         }
-        if c.name == FALLBACK_CATEGORY && c.parent_id.is_none() {
+        let is_misc = c.name == FALLBACK_CATEGORY && c.parent_id.is_none();
+        let next_priority = if is_misc { 0 } else { cat.priority };
+        rules_changed = c.name != cat.name
+            || c.priority != next_priority
+            || c.color != cat.color
+            || c.regex_enabled != cat.regex_enabled
+            || c.is_visible != cat.is_visible
+            || c.in_stats != cat.in_stats;
+        if is_misc {
             sqlx::query(
                 "UPDATE category
                  SET name = ?1,
@@ -273,6 +284,9 @@ pub async fn update_category_by_id(cat: Category) -> Result<(), Error> {
             .await
             .map_err(name_taken)?;
 
+            if rules_changed {
+                crate::rules_sync::mark_local_rules_edited(&pool).await?;
+            }
             return Ok(());
         }
     }
@@ -300,13 +314,18 @@ pub async fn update_category_by_id(cat: Category) -> Result<(), Error> {
     .await
     .map_err(name_taken)?;
 
+    if rules_changed {
+        crate::rules_sync::mark_local_rules_edited(&pool).await?;
+    }
     Ok(())
 }
 
 #[tauri::command]
 pub async fn delete_category_by_id(id: i32, cascade: bool) -> Result<(), Error> {
     let pool = db::get_pool().await?;
-    delete_from(&pool, id, cascade).await
+    delete_from(&pool, id, cascade).await?;
+    crate::rules_sync::mark_local_rules_edited(&pool).await?;
+    Ok(())
 }
 
 /// Deleting a subcategory hands its rules to the parent; deleting a category

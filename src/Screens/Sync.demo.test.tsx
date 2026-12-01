@@ -30,6 +30,14 @@ it("lets demo visitors subscribe, unsubscribe, sync and leave a rejected server 
     await waitFor(() => expect(within(tablet).getByRole("button", {name: "Subscribe"})).toBeTruthy());
     await user.click(screen.getByRole("button", {name: "Sync Now"}));
     await screen.findByText("Synced");
+    const syncLevelSelect = screen.getByLabelText("Sync level") as HTMLSelectElement;
+    expect(syncLevelSelect.value).toBe("standard");
+    await user.selectOptions(syncLevelSelect, "full");
+    await waitFor(() => expect(syncLevelSelect.value).toBe("full"));
+    await screen.findByText("Full sync enabled");
+    await expect(invoke("get_sync_level")).resolves.toBe("full");
+    await user.selectOptions(syncLevelSelect, "standard");
+    await waitFor(() => expect(syncLevelSelect.value).toBe("standard"));
     await user.click(screen.getByRole("button", {name: "Change server"}));
     const address = screen.getByPlaceholderText("Server IP");
     await user.clear(address);

@@ -328,6 +328,13 @@ pub async fn import_dataset(request: ImportRequest) -> Result<ImportReport, Erro
         if !report.manual_categories_created.is_empty() {
             crate::manual_sync::projects_changed_locally();
         }
+        if !report.activity_categories_created.is_empty()
+            || report.category_rules_added > 0
+            || report.app_groups_added > 0
+            || report.skipped_apps_added > 0
+        {
+            crate::rules_sync::mark_local_rules_edited(&pool).await?;
+        }
         AppLog::info(format!(
             "Data import: {} manual entries ({} duplicate, {} invalid), {} manual categories, {} activity categories, {} rules, {} app groups, {} skipped apps, {} devices, {} activity logs ({} duplicate)",
             report.manual_entries_imported,
