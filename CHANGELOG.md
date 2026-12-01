@@ -4,9 +4,8 @@
 
 ## [1.14.2] - 2026-12-01
 
-- Use Full Sync to share app rules, categories, and calendar grouping settings across devices connected to an updated sync server.
-- Click a category in the calendar sidebar to toggle its activity in both the calendar and statistics.
-- Keep tracking when a temporary database lock clears, and improve compatibility with restored databases.
+- Full Sync shares app rules and calendar settings across devices. It requires an updated sync server.
+- Toggle categories in the calendar and stats together. Tracking now recovers from temporary database locks and handles older backups better.
 
 ## [1.14.1] - 2026-11-26
 
