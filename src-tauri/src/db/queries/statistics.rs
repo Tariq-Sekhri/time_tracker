@@ -14,6 +14,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use skipped_app::get_skipped_apps;
 use std::collections::{BTreeSet, HashMap};
+use std::{path::PathBuf, sync::Arc, time::Instant};
 
 #[derive(Serialize, Debug, Clone)]
 pub struct CategoryStat {
@@ -249,17 +250,52 @@ async fn aggregate_statistics_logs_from_pool(pool: &sqlx::SqlitePool) -> Result<
     ).fetch_all(pool).await?)
 }
 
+struct AfkAppTotal {
+    first: i64,
+    duration: i64,
+    today: i64,
+}
+
+struct AfkTotalsSnapshot {
+    path: PathBuf,
+    today_start: i64,
+    finished_at: Instant,
+    apps: Arc<HashMap<String, AfkAppTotal>>,
+}
+
+static AFK_TOTALS: tokio::sync::Mutex<Option<AfkTotalsSnapshot>> = tokio::sync::Mutex::const_new(None);
+
+async fn afk_app_totals(today_start: i64) -> Result<Arc<HashMap<String, AfkAppTotal>>, Error> {
+    let requested_at = Instant::now();
+    let path = db::get_db_path();
+    let mut snapshot = AFK_TOTALS.lock().await;
+    if let Some(previous) = snapshot.as_ref() {
+        // Only share work with callers that overlapped the scan. A later wave
+        // reads fresh activity and AFK evidence, including edits and imports.
+        if previous.path == path && previous.today_start == today_start && previous.finished_at >= requested_at {
+            return Ok(Arc::clone(&previous.apps));
+        }
+    }
+    let mut apps = HashMap::new();
+    for sample in log::get_logs().await? {
+        let app = apps.entry(sample.app).or_insert(AfkAppTotal { first: sample.timestamp, duration: 0, today: 0 });
+        app.first = app.first.min(sample.timestamp);
+        app.duration += sample.duration;
+        let start = sample.timestamp.max(today_start);
+        let end = sample.timestamp.saturating_add(sample.duration).min(today_start + 86400);
+        app.today += (end - start).max(0);
+    }
+    let apps = Arc::new(apps);
+    *snapshot = Some(AfkTotalsSnapshot { path, today_start, finished_at: Instant::now(), apps: Arc::clone(&apps) });
+    Ok(apps)
+}
+
 async fn tracking_totals(skipped: &[Regex], today_start: i64) -> Result<(i64, i64), Error> {
     if crate::afk::filter_requested() {
-        let logs = log::get_logs().await?;
-        let mut total = 0; let mut today = 0;
-        for sample in logs.iter().filter(|l| !skipped.iter().any(|r| r.is_match(&l.app))) {
-            total += sample.duration;
-            let start = sample.timestamp.max(today_start);
-            let end = sample.timestamp.saturating_add(sample.duration).min(today_start + 86400);
-            today += (end - start).max(0);
-        }
-        return Ok((total, today));
+        let apps = afk_app_totals(today_start).await?;
+        return Ok(apps.iter()
+            .filter(|(app, _)| !skipped.iter().any(|regex| regex.is_match(app)))
+            .fold((0, 0), |(total, today), (_, app)| (total + app.duration, today + app.today)));
     }
     let pool = db::get_pool().await?;
     let rows: Vec<(String, i64, i64)> = sqlx::query_as(
@@ -284,7 +320,8 @@ pub async fn get_statistics_bounds(include_manual: Option<bool>) -> Result<Stati
     let mut perf = crate::perf::Perf::new("get_statistics_bounds");
     let pool = db::get_pool().await?;
     let rows: Vec<(String, i64, i64)> = if crate::afk::filter_requested() {
-        log::get_logs().await?.into_iter().map(|l| (l.app, l.timestamp, l.duration)).collect()
+        afk_app_totals(get_day_start(chrono::Local::now().timestamp())).await?
+            .iter().map(|(name, app)| (name.clone(), app.first, app.duration)).collect()
     } else { sqlx::query_as(
         "SELECT app, MIN(timestamp), SUM(duration) FROM logs WHERE is_deleted = 0 GROUP BY app"
     ).fetch_all(&pool).await? };
