@@ -263,8 +263,10 @@ async fn tracking_totals(skipped: &[Regex], today_start: i64) -> Result<(i64, i6
     }
     let pool = db::get_pool().await?;
     let rows: Vec<(String, i64, i64)> = sqlx::query_as(
-        "SELECT app, SUM(duration), SUM(CASE WHEN timestamp >= ?1 AND timestamp < ?2 THEN duration ELSE 0 END)
-         FROM logs WHERE is_deleted = 0 GROUP BY app"
+        "SELECT app, duration, 0 FROM log_app_totals
+         UNION ALL
+         SELECT app, 0, SUM(duration) FROM logs
+         WHERE is_deleted = 0 AND timestamp >= ?1 AND timestamp < ?2 GROUP BY app"
     ).bind(today_start).bind(today_start + 86400).fetch_all(&pool).await?;
     let mut total = 0;
     let mut today = 0;

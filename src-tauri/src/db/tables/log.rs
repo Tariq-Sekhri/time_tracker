@@ -70,7 +70,23 @@ pub async fn ensure_logs_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         .await?;
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_logs_deleted_device_id ON logs(device_uuid, id) WHERE is_deleted = 1")
         .execute(pool).await?;
+    ensure_log_app_totals(pool).await?;
     Ok(())
+}
+
+async fn ensure_log_app_totals(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("CREATE TABLE IF NOT EXISTS log_app_totals (app TEXT PRIMARY KEY NOT NULL, duration INTEGER NOT NULL) WITHOUT ROWID")
+        .execute(&mut *tx).await?;
+    let triggers: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'logs'
+         AND name IN ('log_app_totals_insert', 'log_app_totals_delete', 'log_app_totals_update')"
+    ).fetch_one(&mut *tx).await?;
+    if triggers != 3 {
+        // A restored or repaired logs table may have lost its triggers.
+        sqlx::raw_sql(include_str!("log_app_totals.sql")).execute(&mut *tx).await?;
+    }
+    tx.commit().await
 }
 
 async fn migrate_logs_composite_primary_key(pool: &SqlitePool) -> Result<(), sqlx::Error> {
