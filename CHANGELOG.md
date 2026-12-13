@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- All-time and statistics totals load faster, especially with AFK history from several devices.
+
 ## [1.14.2] - 2026-12-01
 
 - Full Sync shares app rules and calendar settings across devices. It requires an updated sync server.
