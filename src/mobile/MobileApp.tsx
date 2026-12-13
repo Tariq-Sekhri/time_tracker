@@ -12,7 +12,7 @@ import CategoryPicker from "./CategoryPicker";
 import {createCalendarFromAppRules, desktopCalendarBlocks, textColorFor, unsupportedMobilePatterns} from "./desktopCalendar";
 import {formatDuration, getCategoryColor} from "../Screens/Calander/utils";
 import {request, type GoogleCalendarEvent, type MobileDevice, type MobileLog, type MobileState, type Settings, type SyncLevel, type Usage} from "./api";
-import {calendarBlocks, clipLog, colorFor, dateAtHour, dateValue, dayStart, duration, filterVisibleCalendarBlocks, logKey, minCalendarBlockSeconds, nextDay, rangeFor} from "./model";
+import {calendarBlocks, clipLog, colorFor, dateAtHour, dateValue, dayStart, duration, filterVisibleCalendarBlocks, logKey, mergeBlockLogs, type MergedBlockLog, minCalendarBlockSeconds, nextDay, rangeFor} from "./model";
 
 type Page = "Usage" | "Logs" | "Calendar" | "AppRules" | "Sync" | "Notes" | "Settings";
 const pages: Page[] = ["Usage", "Logs", "Calendar", "AppRules", "Sync", "Notes", "Settings"];
@@ -447,6 +447,7 @@ function CalendarScreen(props: ScreenProps & {openLogs: () => void}) {
         return () => cancelAnimationFrame(raf);
     }, [slotHeight]);
     const [selected, setSelected] = useState<MobileLog[] | null>(null);
+    const [group, setGroup] = useState<MergedBlockLog | null>(null);
     const [detail, setDetail] = useState<MobileLog | null>(null);
     const firstDay = week ? weekStart(day) : day;
     const dayCount = week ? 7 : 1;
@@ -584,17 +585,19 @@ function CalendarScreen(props: ScreenProps & {openLogs: () => void}) {
         {manual && <Modal title={manual.running ? "Running timer" : "Manual time"} close={() => setManual(null)}><dl className="log-details">
             {([["Title", manual.title || "Untitled session"], ["Category", manual.project_name || "Uncategorized"], ["Start", new Date(manual.start_time * 1000).toLocaleString()], ["End", manual.running ? "Running" : new Date(manual.end_time * 1000).toLocaleString()], ["Duration", duration(manual.end_time - manual.start_time)], ["Status", manual.running ? "Recording" : manual.synced ? "Synced" : props.state.sync.readOnly ? "Local only (read-only)" : "Saved on phone / Waiting to sync"]] as const).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
         </dl></Modal>}
-        {selected && !detail && <Modal title="Time block activity" close={() => setSelected(null)}>{selected.map(log => {
-            const rawLabel = log.app_label || log.app_name;
-            const groupedLabel = compiledRules ? compiledRules.resolveAppGroup(rawLabel) : rawLabel;
+        {selected && !group && !detail && <Modal title="Time block activity" close={() => setSelected(null)}>{mergeBlockLogs(selected).map(row => {
+            const groupedLabel = compiledRules ? compiledRules.resolveAppGroup(row.label) : row.label;
+            const first = row.logs[0];
             const metaParts = [
-                groupedLabel !== rawLabel ? rawLabel : null,
-                devices.length > 1 ? log.device_name : null,
-                new Date(log.start_timestamp).toLocaleTimeString(),
+                groupedLabel !== row.label ? row.label : null,
+                devices.length > 1 ? first.device_name : null,
+                new Date(row.start).toLocaleTimeString(),
+                row.logs.length > 1 ? `${row.logs.length} logs` : null,
             ].filter(Boolean);
-            return <button className="log-row" key={logKey(log)} onClick={() => setDetail(log)}><span className="dot" style={{background: colorFor(log.package_name)}} /><span className="app-label">{groupedLabel}<small>{metaParts.join(" · ")}</small></span><span>{duration(log.duration)}</span></button>;
+            return <button className="log-row" key={row.key} onClick={() => row.logs.length > 1 ? setGroup(row) : setDetail(first)}><span className="dot" style={{background: colorFor(first.package_name)}} /><span className="app-label">{groupedLabel}<small>{metaParts.join(" · ")}</small></span><span>{duration(row.duration)}</span></button>;
         })}</Modal>}
-        {detail && <LogDetails log={detail} close={() => { setDetail(null); setSelected(null); }} readOnly={props.state.sync.readOnly} {...props} />}
+        {group && !detail && <Modal title={group.label} close={() => setGroup(null)}>{group.logs.map(log => <button className="log-row" key={logKey(log)} onClick={() => setDetail(log)}><span className="dot" style={{background: colorFor(log.package_name)}} /><span className="app-label">{new Date(log.start_timestamp).toLocaleTimeString()}{devices.length > 1 && log.device_name ? <small>{log.device_name}</small> : null}</span><span>{duration(log.duration)}</span></button>)}</Modal>}
+        {detail && <LogDetails log={detail} close={() => { setDetail(null); setGroup(null); setSelected(null); }} readOnly={props.state.sync.readOnly} {...props} />}
     </>;
 }
 

@@ -36,6 +36,27 @@ export function duration(seconds: number): string {
 export function logKey(log: Pick<MobileLog, "id" | "device_uuid">): string {
     return `${log.device_uuid ?? "local"}:${log.id}`;
 }
+export type MergedBlockLog = {key: string; label: string; logs: MobileLog[]; start: number; duration: number};
+
+/** Merges a time block's logs like the desktop: one row per device and exact title, longest first. */
+export function mergeBlockLogs(logs: MobileLog[]): MergedBlockLog[] {
+    const rows = new Map<string, MergedBlockLog>();
+    for (const log of logs) {
+        const label = log.app_label || log.app_name;
+        const key = JSON.stringify([log.device_uuid ?? null, label]);
+        const row = rows.get(key);
+        if (row) {
+            row.logs.push(log);
+            row.duration += log.duration;
+            row.start = Math.min(row.start, log.start_timestamp);
+        } else {
+            rows.set(key, {key, label, logs: [log], start: log.start_timestamp, duration: log.duration});
+        }
+    }
+    const merged = [...rows.values()];
+    for (const row of merged) row.logs.sort((a, b) => a.start_timestamp - b.start_timestamp);
+    return merged.sort((a, b) => b.duration - a.duration || a.start - b.start);
+}
 export function clipLog(log: MobileLog, start: number, end: number) {
     const from = Math.max(start, log.start_timestamp);
     const to = Math.min(end, log.end_timestamp ?? log.start_timestamp + log.duration * 1000);

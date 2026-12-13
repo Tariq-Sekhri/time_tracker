@@ -1,5 +1,5 @@
 import {describe, expect, it} from "vitest";
-import {calendarBlocks, clipLog, dateAtHour, dateValue, dayStart, filterVisibleCalendarBlocks, logKey, minCalendarBlockSeconds, nextDay, rangeFor, type Block} from "./model";
+import {calendarBlocks, clipLog, dateAtHour, dateValue, dayStart, filterVisibleCalendarBlocks, logKey, mergeBlockLogs, minCalendarBlockSeconds, nextDay, rangeFor, type Block} from "./model";
 import type {MobileLog, Settings} from "./api";
 
 const settings: Settings = {day_start_hour: 6, min_app_duration: 0, min_log_duration: 1,
@@ -87,5 +87,17 @@ describe("mobile calendar activity", () => {
         expect(filterVisibleCalendarBlocks(sample, "day", 56, 300).map(b => b.id)).toEqual(["ten", "twenty", "fortyFive", "narrowInflated"]);
         expect(filterVisibleCalendarBlocks(sample, "week", 28, 300).map(b => b.id)).toEqual(["fortyFive"]);
         expect(filterVisibleCalendarBlocks(sample, "week", 56, 300).map(b => b.id)).toEqual(["twenty", "fortyFive"]);
+    });
+});
+
+describe("time block activity", () => {
+    it("merges logs per device and exact title like the desktop, longest first", () => {
+        const other = {...log(4, 50_000, 51_000), app_label: "Other"};
+        const rows = mergeBlockLogs([log(2, 30_000, 40_000), other, log(1, 0, 5_000), log(3, 10_000, 20_000, "app", "desktop")]);
+        expect(rows.map(row => [row.label, row.logs.map(l => l.id), row.duration, row.start])).toEqual([
+            ["Page", [1, 2], 15, 0],
+            ["Page", [3], 10, 10_000],
+            ["Other", [4], 1, 50_000],
+        ]);
     });
 });
