@@ -43,6 +43,15 @@ export const HEAVY_COMMANDS = new Set([
 
 const fmt = (ms: number) => `${ms.toFixed(1)}ms`;
 
+export type PerfEntry = {name: string; total: number; stages: Record<string, number>; notes: PerfNotes};
+const sinks = new Set<(entry: PerfEntry) => void>();
+
+/** Receives every logPerf entry in addition to the console line (the mobile app uploads them). */
+export function addPerfSink(sink: (entry: PerfEntry) => void): () => void {
+    sinks.add(sink);
+    return () => { sinks.delete(sink); };
+}
+
 export function logPerf(name: string, stages: Record<string, number>, notes: PerfNotes = {}): void {
     const total = Object.values(stages).reduce((sum, ms) => sum + ms, 0);
     const parts = [
@@ -51,6 +60,9 @@ export function logPerf(name: string, stages: Record<string, number>, notes: Per
         ...Object.entries(notes).map(([k, v]) => `${k}=${v}`),
     ];
     console.info(`[perf] ${name} ${parts.join(" ")}`);
+    for (const sink of sinks) {
+        try { sink({name, total, stages, notes}); } catch { /* a failing sink must not break the caller */ }
+    }
 }
 
 type PaintResult = {at: number; observed: boolean; reason?: string};

@@ -7,6 +7,7 @@ import {Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis} from "rechart
 import Notes from "../Screens/Notes";
 import {DonutChart} from "../Screens/Calander/DonutChart";
 import {useToast} from "../Componants/Toast";
+import {logPerf, measure, useRenderPerf} from "../perf";
 import AppRulesScreen from "./AppRulesScreen";
 import CategoryPicker from "./CategoryPicker";
 import {createCalendarFromAppRules, desktopCalendarBlocks, textColorFor, unsupportedMobilePatterns} from "./desktopCalendar";
@@ -80,6 +81,8 @@ export default function MobileApp() {
         setPage(next);
     };
     const state = useQuery({queryKey: ["mobile-state"], queryFn: () => request("state"), refetchInterval: 2000});
+    useRenderPerf("app.first_state", "boot", !!state.data, 0, {since_navigation_ms: Math.round(performance.now())});
+    useRenderPerf("page", page, true, 0, {page});
     useEffect(() => {
         let running = false;
         const refresh = async () => {
@@ -246,6 +249,8 @@ function UsageScreen(props: ScreenProps) {
     const [showAll, setShowAll] = useState(false);
     const range = rangeFor(period, new Date(), state.settings.day_start_hour, start, end);
     const usage = useQuery({queryKey: ["mobile-data", "usage", range, browserOnly, selectedDevice], queryFn: () => request("usage", {...range, browserOnly, scope: "stats", deviceUuid: selectedDevice ?? undefined}), refetchInterval: 15000});
+    useRenderPerf("usage", `${period}:${range.startMs}:${range.endMs}:${browserOnly}:${selectedDevice ?? ""}`, !!usage.data, usage.dataUpdatedAt,
+        {period, apps: usage.data?.apps.length, chart});
     const days = Math.max(1, Math.round((Date.UTC(...dateParts(dateValue(new Date(range.endMs - 1)))) - Date.UTC(...dateParts(dateValue(new Date(range.startMs))))) / 86400000) + 1);
     const divisor = average ? days : 1;
     const slices = usage.data?.apps.filter(app => app.seconds >= state.settings.min_app_duration).map(app => ({...app, seconds: app.seconds / divisor})) ?? [];
@@ -306,14 +311,19 @@ function LogsScreen(props: ScreenProps) {
     const [selected, setSelected] = useState<MobileLog | null>(null);
     const start = dateAtHour(day, hour), end = nextDay(start);
     const logs = useQuery({queryKey: ["mobile-data", "logs", day, hour, limit, selectedDevice], queryFn: async () => {
+        const started = performance.now();
         const rows: MobileLog[] = [];
+        let pages = 0;
         while (rows.length <= limit) {
             const batch = await request("logs", {startMs: +start, endMs: +end, offset: rows.length, limit: Math.min(500, limit + 1 - rows.length), scope: "logs", deviceUuid: selectedDevice ?? undefined});
+            pages++;
             rows.push(...batch);
             if (batch.length === 0 || rows.length > limit) break;
         }
+        logPerf("logs.fetch", {fetch: performance.now() - started}, {pages, rows: rows.length, limit});
         return rows;
     }, refetchInterval: 5000});
+    useRenderPerf("logs", `${day}:${limit}:${selectedDevice ?? ""}`, !!logs.data, logs.dataUpdatedAt, {rows: logs.data?.length});
     return <><DayPicker day={day} setDay={value => { setDay(value); setLimit(100); }} hour={hour} />
         <DeviceFilterBar devices={devices} selected={selectedDevice} onSelect={value => { setSelectedDevice(value); setLimit(100); }} />
         <div className="row"><p className="muted">{devices.length > 1 ? "Local and downloaded device activity" : "Local app, browser, and media activity"}</p><button disabled={props.busy} onClick={() => void props.act(() => request("import"))}>Refresh</button></div>
@@ -460,12 +470,20 @@ function CalendarScreen(props: ScreenProps & {openLogs: () => void}) {
     }, [firstDay, dayCount, gridHour]);
     const logs = useQuery({queryKey: ["mobile-data", "calendar", firstDay, dayCount, gridHour, selectedDevice],
         queryFn: async ({signal}) => {
-        const rows = new Map<string, MobileLog>(); let offset = 0;
+        const started = performance.now();
+        const rows = new Map<string, MobileLog>(); let offset = 0; let pages = 0; let slowestPage = 0;
         for (;;) {
             signal.throwIfAborted();
+            const pageStarted = performance.now();
             const batch = await request("logs", {startMs: +start, endMs: +end, offset, limit: 500, scope: "calendar", deviceUuid: selectedDevice ?? undefined});
+            slowestPage = Math.max(slowestPage, performance.now() - pageStarted);
+            pages++;
             batch.forEach(log => rows.set(logKey(log), log));
-            if (batch.length < 500) return [...rows.values()];
+            if (batch.length < 500) {
+                logPerf("calendar.fetch", {fetch: performance.now() - started},
+                    {pages, rows: rows.size, days: dayCount, slowest_page_ms: Math.round(slowestPage), device_filter: !!selectedDevice});
+                return [...rows.values()];
+            }
             offset += batch.length;
         }
     }, refetchInterval: 15000});
@@ -473,16 +491,19 @@ function CalendarScreen(props: ScreenProps & {openLogs: () => void}) {
     const compiledRules = useMemo(() => {
         const data = rulesQuery.data;
         if (!data || !data.categories?.length || !data.regexes?.length) return null;
-        return createCalendarFromAppRules(data, settings);
+        return measure("calendar.rules", () => createCalendarFromAppRules(data, settings), () => ({regexes: data.regexes.length}));
     }, [rulesQuery.data, settings]);
-    const blocks = useMemo(() => dayBounds.slice(0, -1).flatMap((from, index) => {
+    const blocks = useMemo(() => measure("calendar.blocks", () => dayBounds.slice(0, -1).flatMap((from, index) => {
         const to = dayBounds[index + 1];
         const relevant = (logs.data ?? []).filter(log =>
             log.start_timestamp < to && (log.end_timestamp ?? log.start_timestamp + log.duration * 1000) > from
         );
         const dayBlocks = compiledRules ? desktopCalendarBlocks(relevant, from, to, compiledRules) : calendarBlocks(relevant, from, to, settings);
         return dayBlocks.map(block => ({...block, id: `${from}:${block.id}`}));
-    }), [dayBounds, logs.data, settings, compiledRules]);
+    }), result => ({blocks: result.length, logs: logs.data?.length ?? 0, days: dayCount, desktop_rules: !!compiledRules})),
+    [dayBounds, logs.data, settings, compiledRules]);
+    useRenderPerf("calendar", `${firstDay}:${dayCount}:${selectedDevice ?? ""}`, !!logs.data, logs.dataUpdatedAt,
+        {view, days: dayCount, blocks: blocks.length, logs: logs.data?.length});
     const google = props.state.googleCalendar;
     const showGoogle = !!google?.allowed && google.selected.length > 0;
     const googleEvents = useQuery({

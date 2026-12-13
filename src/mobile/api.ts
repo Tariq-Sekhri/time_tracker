@@ -1,4 +1,6 @@
 import {invoke} from "@tauri-apps/api/core";
+import {logPerf} from "../perf";
+import {requestNotes} from "./perf";
 
 export type Settings = {
     day_start_hour: number; min_app_duration: number; min_log_duration: number;
@@ -123,6 +125,15 @@ type Requests = {
     "timer.stop": [{title: string; project: string | null}, null];
 };
 
+/** Calls the native bridge; every round trip is timed as `ui.request.<operation>`. */
 export function request<K extends keyof Requests>(operation: K, ...args: Requests[K][0] extends undefined ? [] : [Requests[K][0]]): Promise<Requests[K][1]> {
-    return invoke("mobile_request", {operation, payload: args[0] ?? {}});
+    const started = performance.now();
+    const promise = invoke<Requests[K][1]>("mobile_request", {operation, payload: args[0] ?? {}});
+    promise.then(
+        result => logPerf(`request.${operation}`, {round_trip: performance.now() - started},
+            {...requestNotes(args[0]), ...(Array.isArray(result) ? {rows: result.length} : {})}),
+        (error: unknown) => logPerf(`request.${operation}`, {round_trip: performance.now() - started},
+            {...requestNotes(args[0]), status: "error", error: String(error).slice(0, 200)}),
+    );
+    return promise;
 }
