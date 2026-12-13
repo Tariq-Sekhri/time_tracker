@@ -95,7 +95,7 @@ export function minCalendarBlockSeconds(view: "day" | "week", slotHeightPx: numb
 }
 
 /** Hide blocks whose rendered height or active duration falls below the readable threshold for this view. */
-export function filterVisibleCalendarBlocks(blocks: Block[], view: "day" | "week", slotHeightPx: number, configuredMinSeconds: number): Block[] {
+export function filterVisibleCalendarBlocks<T extends Pick<Block, "start" | "end" | "activeSeconds">>(blocks: T[], view: "day" | "week", slotHeightPx: number, configuredMinSeconds: number): T[] {
     const minSeconds = minCalendarBlockSeconds(view, slotHeightPx, configuredMinSeconds);
     const hourHeightPx = Math.max(1, slotHeightPx) * 2;
     const minSpanSeconds = Math.round((CALENDAR_MIN_BLOCK_HEIGHT_PX[view] / hourHeightPx) * 3600);

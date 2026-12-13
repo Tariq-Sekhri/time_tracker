@@ -7,13 +7,13 @@ import {Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis} from "rechart
 import Notes from "../Screens/Notes";
 import {DonutChart} from "../Screens/Calander/DonutChart";
 import {useToast} from "../Componants/Toast";
-import {logPerf, measure, useRenderPerf} from "../perf";
+import {logPerf, useRenderPerf} from "../perf";
 import AppRulesScreen from "./AppRulesScreen";
 import CategoryPicker from "./CategoryPicker";
-import {createCalendarFromAppRules, desktopCalendarBlocks, textColorFor, unsupportedMobilePatterns} from "./desktopCalendar";
+import {textColorFor} from "./desktopCalendar";
 import {formatDuration, getCategoryColor} from "../Screens/Calander/utils";
-import {request, type GoogleCalendarEvent, type MobileDevice, type MobileLog, type MobileState, type Settings, type SyncLevel, type Usage} from "./api";
-import {calendarBlocks, clipLog, colorFor, dateAtHour, dateValue, dayStart, duration, filterVisibleCalendarBlocks, logKey, mergeBlockLogs, type MergedBlockLog, minCalendarBlockSeconds, nextDay, rangeFor} from "./model";
+import {request, type CalendarBlock, type GoogleCalendarEvent, type MobileDevice, type MobileLog, type MobileState, type Settings, type SyncLevel, type Usage} from "./api";
+import {clipLog, colorFor, dateAtHour, dateValue, dayStart, duration, filterVisibleCalendarBlocks, logKey, mergeBlockLogs, type MergedBlockLog, minCalendarBlockSeconds, nextDay, rangeFor} from "./model";
 
 type Page = "Usage" | "Logs" | "Calendar" | "AppRules" | "Sync" | "Notes" | "Settings";
 const pages: Page[] = ["Usage", "Logs", "Calendar", "AppRules", "Sync", "Notes", "Settings"];
@@ -80,7 +80,7 @@ export default function MobileApp() {
         history.pushState({page: next}, "", `#${next.toLowerCase()}`);
         setPage(next);
     };
-    const state = useQuery({queryKey: ["mobile-state"], queryFn: () => request("state"), refetchInterval: 2000});
+    const state = useQuery({queryKey: ["mobile-state"], queryFn: () => request("state"), refetchInterval: () => (document.hidden ? false : 2000)});
     useRenderPerf("app.first_state", "boot", !!state.data, 0, {since_navigation_ms: Math.round(performance.now())});
     useRenderPerf("page", page, true, 0, {page});
     useEffect(() => {
@@ -248,7 +248,7 @@ function UsageScreen(props: ScreenProps) {
     const [chart, setChart] = useState(state.settings.use_bar_usage_chart ? "Bars" : "Donut");
     const [showAll, setShowAll] = useState(false);
     const range = rangeFor(period, new Date(), state.settings.day_start_hour, start, end);
-    const usage = useQuery({queryKey: ["mobile-data", "usage", range, browserOnly, selectedDevice], queryFn: () => request("usage", {...range, browserOnly, scope: "stats", deviceUuid: selectedDevice ?? undefined}), refetchInterval: 15000});
+    const usage = useQuery({queryKey: ["mobile-data", "usage", range, browserOnly, selectedDevice], queryFn: () => request("usage", {...range, browserOnly, scope: "stats", deviceUuid: selectedDevice ?? undefined}), refetchInterval: () => (document.hidden ? false : 15000)});
     useRenderPerf("usage", `${period}:${range.startMs}:${range.endMs}:${browserOnly}:${selectedDevice ?? ""}`, !!usage.data, usage.dataUpdatedAt,
         {period, apps: usage.data?.apps.length, chart});
     const days = Math.max(1, Math.round((Date.UTC(...dateParts(dateValue(new Date(range.endMs - 1)))) - Date.UTC(...dateParts(dateValue(new Date(range.startMs))))) / 86400000) + 1);
@@ -322,7 +322,7 @@ function LogsScreen(props: ScreenProps) {
         }
         logPerf("logs.fetch", {fetch: performance.now() - started}, {pages, rows: rows.length, limit});
         return rows;
-    }, refetchInterval: 5000});
+    }, refetchInterval: () => (document.hidden ? false : 5000)});
     useRenderPerf("logs", `${day}:${limit}:${selectedDevice ?? ""}`, !!logs.data, logs.dataUpdatedAt, {rows: logs.data?.length});
     return <><DayPicker day={day} setDay={value => { setDay(value); setLimit(100); }} hour={hour} />
         <DeviceFilterBar devices={devices} selected={selectedDevice} onSelect={value => { setSelectedDevice(value); setLimit(100); }} />
@@ -370,15 +370,8 @@ function touchDistance(a: {clientX: number; clientY: number}, b: {clientX: numbe
 }
 
 function CalendarScreen(props: ScreenProps & {openLogs: () => void}) {
+    const {showToast} = useToast();
     const hour = props.state.settings.day_start_hour;
-    const rulesQuery = useQuery({
-        queryKey: ["mobile-data", "rules"],
-        queryFn: () => request("rules.get"),
-        staleTime: 30000,
-        refetchInterval: 15000,
-        retry: false,
-    });
-    const unsupportedCount = useMemo(() => rulesQuery.data ? unsupportedMobilePatterns(rulesQuery.data).length : 0, [rulesQuery.data]);
     const devices = visibleActivityDevices(props.state);
     const [selectedDevice, setSelectedDevice] = useState<string | null>(null);
     useEffect(() => {
@@ -456,7 +449,8 @@ function CalendarScreen(props: ScreenProps & {openLogs: () => void}) {
         const raf = requestAnimationFrame(() => calendarRef.current?.getApi().updateSize());
         return () => cancelAnimationFrame(raf);
     }, [slotHeight]);
-    const [selected, setSelected] = useState<MobileLog[] | null>(null);
+    const [selected, setSelected] = useState<{logs: MobileLog[]; groupNames: Record<string, string>} | null>(null);
+    const blockLogsReqRef = useRef(0);
     const [group, setGroup] = useState<MergedBlockLog | null>(null);
     const [detail, setDetail] = useState<MobileLog | null>(null);
     const firstDay = week ? weekStart(day) : day;
@@ -468,49 +462,28 @@ function CalendarScreen(props: ScreenProps & {openLogs: () => void}) {
         ).getTime());
         return {dayBounds, start: dayBounds[0], end: dayBounds[dayCount], endDay: dateValue(new Date(dayBounds[dayCount]))};
     }, [firstDay, dayCount, gridHour]);
-    const logs = useQuery({queryKey: ["mobile-data", "calendar", firstDay, dayCount, gridHour, selectedDevice],
-        queryFn: async ({signal}) => {
-        const started = performance.now();
-        const rows = new Map<string, MobileLog>(); let offset = 0; let pages = 0; let slowestPage = 0;
-        for (;;) {
-            signal.throwIfAborted();
-            const pageStarted = performance.now();
-            const batch = await request("logs", {startMs: +start, endMs: +end, offset, limit: 500, scope: "calendar", deviceUuid: selectedDevice ?? undefined});
-            slowestPage = Math.max(slowestPage, performance.now() - pageStarted);
-            pages++;
-            batch.forEach(log => rows.set(logKey(log), log));
-            if (batch.length < 500) {
-                logPerf("calendar.fetch", {fetch: performance.now() - started},
-                    {pages, rows: rows.size, days: dayCount, slowest_page_ms: Math.round(slowestPage), device_filter: !!selectedDevice});
-                return [...rows.values()];
-            }
-            offset += batch.length;
-        }
-    }, refetchInterval: 15000});
     const settings = props.state.settings;
-    const compiledRules = useMemo(() => {
-        const data = rulesQuery.data;
-        if (!data || !data.categories?.length || !data.regexes?.length) return null;
-        return measure("calendar.rules", () => createCalendarFromAppRules(data, settings), () => ({regexes: data.regexes.length}));
-    }, [rulesQuery.data, settings]);
-    const blocks = useMemo(() => measure("calendar.blocks", () => dayBounds.slice(0, -1).flatMap((from, index) => {
-        const to = dayBounds[index + 1];
-        const relevant = (logs.data ?? []).filter(log =>
-            log.start_timestamp < to && (log.end_timestamp ?? log.start_timestamp + log.duration * 1000) > from
-        );
-        const dayBlocks = compiledRules ? desktopCalendarBlocks(relevant, from, to, compiledRules) : calendarBlocks(relevant, from, to, settings);
-        return dayBlocks.map(block => ({...block, id: `${from}:${block.id}`}));
-    }), result => ({blocks: result.length, logs: logs.data?.length ?? 0, days: dayCount, desktop_rules: !!compiledRules})),
-    [dayBounds, logs.data, settings, compiledRules]);
-    useRenderPerf("calendar", `${firstDay}:${dayCount}:${selectedDevice ?? ""}`, !!logs.data, logs.dataUpdatedAt,
-        {view, days: dayCount, blocks: blocks.length, logs: logs.data?.length});
+    const calendarQuery = useQuery({
+        queryKey: [
+            "mobile-data", "calendar", firstDay, dayCount, gridHour, selectedDevice,
+            settings.min_log_duration, settings.max_attach_distance, settings.lookahead_window, settings.min_timeblock_duration,
+        ],
+        queryFn: () => request("calendar.blocks", {dayBounds, deviceUuid: selectedDevice ?? undefined}),
+        refetchInterval: () => (document.hidden ? false : end > Date.now() ? 15000 : false),
+    });
+    const blocks = calendarQuery.data?.blocks ?? [];
+    const desktopRules = calendarQuery.data?.desktopRules ?? false;
+    const unsupportedCount = calendarQuery.data?.unsupportedCount ?? 0;
+    const logCount = calendarQuery.data?.logCount ?? 0;
+    useRenderPerf("calendar", `${firstDay}:${dayCount}:${selectedDevice ?? ""}`, !!calendarQuery.data, calendarQuery.dataUpdatedAt,
+        {view, days: dayCount, blocks: blocks.length, logs: logCount});
     const google = props.state.googleCalendar;
     const showGoogle = !!google?.allowed && google.selected.length > 0;
     const googleEvents = useQuery({
         queryKey: ["mobile-data", "google-events", firstDay, endDay, gridHour, google?.selected],
         queryFn: () => request("calendar.events", {startMs: start, endMs: end, firstDay, endDay}),
         enabled: showGoogle,
-        refetchInterval: 60000,
+        refetchInterval: () => (document.hidden ? false : 60000),
         gcTime: 0,
     });
     const [googleEvent, setGoogleEvent] = useState<GoogleCalendarEvent | null>(null);
@@ -533,19 +506,19 @@ function CalendarScreen(props: ScreenProps & {openLogs: () => void}) {
     const manualColor = (project: string | null) => project ? projects.find(item => item.name === project)?.color ?? "#a78bfa" : "#64748b";
     const events = [
         ...visibleBlocks.map(block => {
-            const bg = compiledRules
-                ? getCategoryColor(block.title, compiledRules.categories.get(block.title)?.color)
+            const bg = desktopRules
+                ? getCategoryColor(block.title, block.color)
                 : colorFor(block.packageName);
             return {
                 id: block.id,
-                title: compiledRules
+                title: desktopRules
                     ? `${block.title} (${formatDuration(Math.min(block.activeSeconds, (block.end - block.start) / 1000))})`
                     : `${block.title}${devices.length > 1 && !selectedDevice && block.deviceName ? ` · ${block.deviceName}` : ""} · ${duration(block.activeSeconds)}`,
                 start: new Date(block.start), end: new Date(block.end),
                 backgroundColor: bg,
                 borderColor: "transparent",
-                textColor: compiledRules ? textColorFor(bg) : "#111318",
-                extendedProps: {logs: block.logs},
+                textColor: desktopRules ? textColorFor(bg) : "#111318",
+                extendedProps: {block},
             };
         }),
         ...manualBlocks.map(entry => ({id: `manual-${entry.session_id}`, title: `${entry.running ? "● " : ""}${entry.title || "Untitled session"}${entry.project_name ? ` · ${entry.project_name}` : ""} · ${duration(entry.end_time - entry.start_time)}`, start: new Date(Math.max(+start, entry.start_time * 1000)), end: new Date(Math.min(+end, entry.end_time * 1000)), backgroundColor: manualColor(entry.project_name), borderColor: "#f2f3f7", textColor: "#111318", classNames: ["manual-event"], extendedProps: {manual: entry}})),
@@ -568,10 +541,10 @@ function CalendarScreen(props: ScreenProps & {openLogs: () => void}) {
         </div>
         {hiddenBlockCount > 0 && <p className="muted calendar-filter-note" role="status">Showing blocks ≥ {thresholdDuration(minBlockSeconds)} ({hiddenBlockCount} shorter hidden{canZoomInMore ? (week ? " · zoom in or tap a day" : " · zoom in for more") : week ? " · tap a day for more" : ""})</p>}
         {unsupportedCount > 0 && <p className="muted" role="status">Some synced patterns cannot run on this phone. See App Rules.</p>}
-        {logs.error && <p role="alert">Could not load calendar. <button onClick={() => void logs.refetch()}>Retry</button></p>}
+        {calendarQuery.error && <p role="alert">Could not load calendar. <button onClick={() => void calendarQuery.refetch()}>Retry</button></p>}
         {showGoogle && googleEvents.isPending && <p className="muted" role="status">Loading Google events…</p>}
         {showGoogle && googleEvents.error && <p role="alert">Could not load Google events. <button onClick={() => void googleEvents.refetch()}>Retry</button></p>}
-        {logs.isPending && <p className="muted" role="status">Loading time blocks…</p>}
+        {calendarQuery.isPending && <p className="muted" role="status">Loading time blocks…</p>}
         <div ref={calendarWrapRef} className="mobile-calendar" style={{"--slot-height": `${slotHeight}px`} as CSSProperties}
             onTouchStart={event => {
                 if (event.touches.length === 2) pinchRef.current = {distance: touchDistance(event.touches[0], event.touches[1])};
@@ -592,13 +565,32 @@ function CalendarScreen(props: ScreenProps & {openLogs: () => void}) {
                 scrollTime={`${gridHour}:00:00`} nowIndicator events={events}
                 eventClick={({event, jsEvent}) => {
                     jsEvent.preventDefault();
-                    const {manual, logs, googleEvent} = event.extendedProps;
+                    const {manual, block, googleEvent} = event.extendedProps as {
+                        manual?: ManualBlock;
+                        block?: CalendarBlock;
+                        googleEvent?: GoogleCalendarEvent;
+                    };
                     if (googleEvent) setGoogleEvent(googleEvent);
                     else if (manual) setManual(manual);
-                    else if (logs) setSelected(logs);
+                    else if (block) {
+                        const reqId = ++blockLogsReqRef.current;
+                        void request("calendar.blockLogs", {
+                            dayStart: block.dayStart,
+                            dayEnd: block.dayEnd,
+                            blockId: block.id,
+                            deviceUuid: selectedDevice ?? undefined,
+                        }).then(
+                            res => { if (blockLogsReqRef.current === reqId) setSelected(res); },
+                            error => {
+                                if (blockLogsReqRef.current === reqId) {
+                                    showToast("Could not load block activity", "error", 5000, String(error));
+                                }
+                            },
+                        );
+                    }
                 }} />
         </div>
-        {!logs.isPending && !logs.error && !events.length && (!showGoogle || googleEvents.isSuccess) && <p className="muted">{hiddenBlockCount > 0 ? `No time blocks ≥ ${thresholdDuration(minBlockSeconds)} for this ${view}. ${week ? "Zoom in or switch to Day view" : "Zoom in"} to see shorter blocks.` : `No events or time blocks for this ${view}.`}</p>}
+        {!calendarQuery.isPending && !calendarQuery.error && !events.length && (!showGoogle || googleEvents.isSuccess) && <p className="muted">{hiddenBlockCount > 0 ? `No time blocks ≥ ${thresholdDuration(minBlockSeconds)} for this ${view}. ${week ? "Zoom in or switch to Day view" : "Zoom in"} to see shorter blocks.` : `No events or time blocks for this ${view}.`}</p>}
         {showGoogle && googleEvent && <Modal title={googleEvent.title} close={() => setGoogleEvent(null)}>
             <p>{googleEvent.calendar} · Google Calendar</p>
             {googleEvent.allDay ? <p>All day</p> : <p>{new Date(googleEvent.start).toLocaleString()} – {new Date(googleEvent.end).toLocaleString()}</p>}
@@ -606,8 +598,8 @@ function CalendarScreen(props: ScreenProps & {openLogs: () => void}) {
         {manual && <Modal title={manual.running ? "Running timer" : "Manual time"} close={() => setManual(null)}><dl className="log-details">
             {([["Title", manual.title || "Untitled session"], ["Category", manual.project_name || "Uncategorized"], ["Start", new Date(manual.start_time * 1000).toLocaleString()], ["End", manual.running ? "Running" : new Date(manual.end_time * 1000).toLocaleString()], ["Duration", duration(manual.end_time - manual.start_time)], ["Status", manual.running ? "Recording" : manual.synced ? "Synced" : props.state.sync.readOnly ? "Local only (read-only)" : "Saved on phone / Waiting to sync"]] as const).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
         </dl></Modal>}
-        {selected && !group && !detail && <Modal title="Time block activity" close={() => setSelected(null)}>{mergeBlockLogs(selected).map(row => {
-            const groupedLabel = compiledRules ? compiledRules.resolveAppGroup(row.label) : row.label;
+        {selected && !group && !detail && <Modal title="Time block activity" close={() => setSelected(null)}>{mergeBlockLogs(selected.logs).map(row => {
+            const groupedLabel = selected.groupNames[row.label] ?? row.label;
             const first = row.logs[0];
             const metaParts = [
                 groupedLabel !== row.label ? row.label : null,
@@ -859,7 +851,7 @@ function GoogleCalendarSettings({state, act, busy}: ScreenProps) {
         queryFn: () => request("calendar.sources"),
         enabled: !!google?.allowed,
         gcTime: 0,
-        refetchInterval: 15000,
+        refetchInterval: () => (document.hidden ? false : 15000),
     });
     return <Card className="settings-card">
         <h2>Google Calendar import</h2>

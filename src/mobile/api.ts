@@ -76,9 +76,21 @@ export type MobileLog = {
     [field: string]: string | number | boolean | null | undefined;
 };
 export type Usage = {total: number; apps: {packageName: string; label: string; seconds: number}[]; days: {date: string; seconds: number}[]};
+export type CalendarBlock = {
+    id: string; dayStart: number; dayEnd: number; packageName: string; title: string; color: string | null;
+    start: number; end: number; activeSeconds: number; deviceUuid?: string | null; deviceName?: string | null;
+};
+export type CalendarBlocksResponse = {
+    blocks: CalendarBlock[]; desktopRules: boolean; unsupportedCount: number; logCount: number;
+};
+export type CalendarBlockLogsResponse = {
+    logs: MobileLog[]; groupNames: Record<string, string>;
+};
 
 type Requests = {
     state: [undefined, MobileState];
+    "calendar.blocks": [{dayBounds: number[]; deviceUuid?: string}, CalendarBlocksResponse];
+    "calendar.blockLogs": [{dayStart: number; dayEnd: number; blockId: string; deviceUuid?: string}, CalendarBlockLogsResponse];
     logs: [{startMs: number; endMs: number; limit?: number; offset?: number; scope?: "calendar" | "logs" | "all"; deviceUuid?: string}, MobileLog[]];
     usage: [{startMs: number; endMs: number; browserOnly?: boolean; scope?: "stats" | "all"; deviceUuid?: string}, Usage];
     import: [undefined, null];

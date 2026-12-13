@@ -80,6 +80,17 @@ export function requestNotes(payload: unknown): Record<string, string | number |
     if (typeof fields.startMs === "number" && typeof fields.endMs === "number") {
         notes.range_hours = round((fields.endMs - fields.startMs) / 3_600_000);
     }
+    if (Array.isArray(fields.dayBounds) && fields.dayBounds.length >= 2) {
+        const first = fields.dayBounds[0];
+        const last = fields.dayBounds[fields.dayBounds.length - 1];
+        if (typeof first === "number" && typeof last === "number") {
+            notes.days = fields.dayBounds.length - 1;
+            notes.range_hours = round((last - first) / 3_600_000);
+        }
+    }
+    if (typeof fields.dayStart === "number" && typeof fields.dayEnd === "number") {
+        notes.range_hours = round((fields.dayEnd - fields.dayStart) / 3_600_000);
+    }
     if (typeof fields.deviceUuid === "string") notes.device_filter = true;
     return notes;
 }

@@ -3,7 +3,9 @@ import {act, cleanup, createEvent, fireEvent, render, screen, waitFor, within} f
 import userEvent from "@testing-library/user-event";
 import {QueryClient, QueryClientProvider} from "@tanstack/react-query";
 import {afterEach, beforeAll, describe, expect, it, vi} from "vitest";
-import type {MobileAppRules, MobileDevice, MobileLog, MobileState, SyncLevel} from "./api";
+import type {CalendarBlock, MobileAppRules, MobileDevice, MobileLog, MobileState, SyncLevel} from "./api";
+import {createCalendarFromAppRules, desktopCalendarBlocks, unsupportedMobilePatterns} from "./desktopCalendar";
+import {calendarBlocks} from "./model";
 
 const invokeMock = vi.fn();
 
@@ -380,6 +382,74 @@ function createHarness(
                     days: [{date: "2026-11-21", seconds: apps.reduce((sum, app) => sum + app.seconds, 0)}],
                 };
             }
+            case "calendar.blocks": {
+                const selected = payload.deviceUuid as string | undefined;
+                const dayBounds = (payload.dayBounds as number[]) ?? [];
+                const rows = resolveCalendarLogs(selected);
+                const settings = currentState().settings;
+                const compiled = appRules && appRules.categories.length && appRules.regexes.length
+                    ? createCalendarFromAppRules(appRules, settings)
+                    : null;
+                const blocks: CalendarBlock[] = [];
+                for (let i = 0; i + 1 < dayBounds.length; i++) {
+                    const from = dayBounds[i];
+                    const to = dayBounds[i + 1];
+                    const relevant = rows.filter(log =>
+                        log.start_timestamp < to && (log.end_timestamp ?? log.start_timestamp + log.duration * 1000) > from,
+                    );
+                    const dayBlocks = compiled
+                        ? desktopCalendarBlocks(relevant, from, to, compiled)
+                        : calendarBlocks(relevant, from, to, settings);
+                    for (const block of dayBlocks) {
+                        blocks.push({
+                            id: `${from}:${block.id}`,
+                            dayStart: from,
+                            dayEnd: to,
+                            packageName: block.packageName,
+                            title: block.title,
+                            color: compiled ? compiled.categories.get(block.title)?.color ?? null : null,
+                            start: block.start,
+                            end: block.end,
+                            activeSeconds: block.activeSeconds,
+                            deviceUuid: block.deviceUuid ?? null,
+                            deviceName: block.deviceName ?? null,
+                        });
+                    }
+                }
+                return {
+                    blocks,
+                    desktopRules: !!compiled,
+                    unsupportedCount: appRules ? unsupportedMobilePatterns(appRules).length : 0,
+                    logCount: rows.length,
+                };
+            }
+            case "calendar.blockLogs": {
+                const selected = payload.deviceUuid as string | undefined;
+                const dayStart = Number(payload.dayStart);
+                const dayEnd = Number(payload.dayEnd);
+                const blockId = String(payload.blockId);
+                const rows = resolveCalendarLogs(selected);
+                const settings = currentState().settings;
+                const compiled = appRules && appRules.categories.length && appRules.regexes.length
+                    ? createCalendarFromAppRules(appRules, settings)
+                    : null;
+                const relevant = rows.filter(log =>
+                    log.start_timestamp < dayEnd && (log.end_timestamp ?? log.start_timestamp + log.duration * 1000) > dayStart,
+                );
+                const dayBlocks = compiled
+                    ? desktopCalendarBlocks(relevant, dayStart, dayEnd, compiled)
+                    : calendarBlocks(relevant, dayStart, dayEnd, settings);
+                const match = dayBlocks.find(block => `${dayStart}:${block.id}` === blockId);
+                const logs = match?.logs ?? [];
+                const groupNames: Record<string, string> = {};
+                if (compiled) {
+                    for (const log of logs) {
+                        const label = log.app_label || log.app_name;
+                        if (!(label in groupNames)) groupNames[label] = compiled.resolveAppGroup(label);
+                    }
+                }
+                return {logs, groupNames};
+            }
             case "logs": {
                 const selected = payload.deviceUuid as string | undefined;
                 const scope = (payload.scope as string | undefined) ?? "logs";
@@ -404,6 +474,17 @@ function createHarness(
                 return null;
         }
     });
+
+    const resolveCalendarLogs = (selected?: string) => {
+        const rows: MobileLog[] = [];
+        const allowLocal = selected ? selected === "phone-1" : devices[0].in_cal;
+        const allowDesktop = selected
+            ? selected === "desktop-1"
+            : (devices[1].is_tracking || devices[1].has_local_logs) && devices[1].in_cal;
+        if (allowLocal) rows.push(...localLogs);
+        if (allowDesktop) rows.push(...remoteLogs);
+        return rows;
+    };
 
     const queryClient = new QueryClient({defaultOptions: {queries: {retry: false}}});
     return {devices, calls, queryClient, setSyncedDayStart: (hour: number) => { syncedDayStart = hour; }};
@@ -545,7 +626,7 @@ describe("MobileApp remote device log sync", () => {
         const calFilter = await screen.findByRole("group", {name: "Filter by device"});
         await user.click(within(calFilter).getByRole("button", {name: "Pixel (this phone)"}));
         await waitFor(() => {
-            expect(calls.some(c => c.operation === "logs" && c.payload.scope === "calendar" && c.payload.deviceUuid === "phone-1")).toBe(true);
+            expect(calls.some(c => c.operation === "calendar.blocks" && c.payload.deviceUuid === "phone-1")).toBe(true);
         });
 
         queryClient.clear();
