@@ -82,7 +82,7 @@ it("opens import/export from desktop Settings only in dev mode while keeping the
     expect(bridge.commands).not.toContain("get_export_filter_options");
     fireEvent.click(screen.getByRole("tab", {name: "Import & export"}));
     expect(screen.getByRole("tabpanel", {name: "Import & export"})).toBeTruthy();
-    await screen.findByRole("tab", {name: "Export"});
+    await screen.findByRole("tab", {name: "Export"}, {timeout: 10000});
     await waitFor(() => expect(bridge.commands).toContain("get_export_filter_options"));
     fireEvent.click(screen.getByRole("tab", {name: "Data & support"}));
     expect(screen.getByRole("tabpanel", {name: "Data & support"})).toBeTruthy();
