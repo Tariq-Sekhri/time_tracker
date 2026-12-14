@@ -2,7 +2,10 @@
 
 ## [Unreleased]
 
+## [1.14.3] - 2026-12-14
+
 - All-time and statistics totals load faster, especially with AFK history from several devices.
+- Sync waits out short server outages and shows "Waiting for server" on the Sync screen instead of a "Sync failed" notification. You're notified if the server stays unreachable for 10 minutes.
 
 ## [1.14.2] - 2026-12-01
 
