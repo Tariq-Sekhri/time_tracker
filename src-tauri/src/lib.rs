@@ -225,6 +225,10 @@ pub fn run() {
                 tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                 let reset_notify = sync_countdown_reset_notify();
                 let sync_interval_secs = SYNC_INTERVAL_SECS;
+                // Short server outages are reported quietly; only one that
+                // lasts this long shows a sync failure.
+                const OUTAGE_ALERT_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+                let mut unavailable_since: Option<std::time::Instant> = None;
 
                 'outer: loop {
                     while !matches!(sync::is_sync_ready().await, Ok(true)) {
@@ -257,14 +261,32 @@ pub fn run() {
                             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                             continue 'outer;
                         }
-                        sync::AutoSyncResult::Completed { errors } => {
+                        sync::AutoSyncResult::Completed { errors, server_unavailable } => {
                             if errors.is_empty() {
+                                unavailable_since = None;
                                 let _ = crate::logger::Log::result(
                                     "Native emit",
                                     app_handle.emit("sync-successful", ()),
                                 );
                                 Log::info("Automatic sync completed");
+                            } else if server_unavailable
+                                && unavailable_since
+                                    .get_or_insert_with(std::time::Instant::now)
+                                    .elapsed()
+                                    < OUTAGE_ALERT_AFTER
+                            {
+                                let _ = crate::logger::Log::result(
+                                    "Native emit",
+                                    app_handle.emit("sync-waiting", ()),
+                                );
+                                Log::info(format!(
+                                    "Automatic sync is waiting for the server: {}",
+                                    errors.join("; ")
+                                ));
                             } else {
+                                if !server_unavailable {
+                                    unavailable_since = None;
+                                }
                                 let msg = errors.join("; ");
                                 let _ = crate::logger::Log::result(
                                     "Native emit",

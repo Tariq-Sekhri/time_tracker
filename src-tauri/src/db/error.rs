@@ -57,6 +57,22 @@ impl Error {
     pub fn is_auth_expired(&self) -> bool {
         self.0.downcast_ref::<AuthExpiredError>().is_some()
     }
+
+    /// True when the server could not be reached or did not answer in time,
+    /// a condition that usually clears by itself.
+    pub fn is_server_unavailable(&self) -> bool {
+        self.0.chain().any(|cause| {
+            cause.downcast_ref::<reqwest::Error>().is_some_and(|error| {
+                error.is_timeout()
+                    || error.is_connect()
+                    || error.status().is_some_and(|status| {
+                        status.is_server_error()
+                            || status == reqwest::StatusCode::REQUEST_TIMEOUT
+                            || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                    })
+            })
+        })
+    }
 }
 
 #[derive(Debug)]

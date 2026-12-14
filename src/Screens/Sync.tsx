@@ -46,7 +46,7 @@ function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>})
     const isDemo = import.meta.env.VITE_DEMO === "true";
     const queryClient = useQueryClient();
     const {showToast} = useToast();
-    const {countdownSeconds, isSyncing, setIsSyncing, setCountdownSeconds} = syncTimer;
+    const {countdownSeconds, isSyncing, isWaitingForServer, setIsSyncing, setCountdownSeconds} = syncTimer;
     const [ipInput, setIpInput] = useState("");
     const [serverError, setServerError] = useState<string | null>(null);
     const [registerError, setRegisterError] = useState<string | null>(null);
@@ -341,7 +341,9 @@ function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>})
         : isSyncing
           ? "Syncing…"
           : countdownSeconds !== null
-            ? formatCountdown(countdownSeconds)
+            ? isWaitingForServer
+              ? `Waiting for server · retry in ${formatCountdown(countdownSeconds)}`
+              : formatCountdown(countdownSeconds)
             : "—";
 
     return (

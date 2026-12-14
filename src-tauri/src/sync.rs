@@ -62,7 +62,9 @@ pub(crate) fn sync_http_client() -> Result<&'static reqwest::Client, Error> {
         reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(30))
+            // The server's disk can stall for about two minutes; waiting it
+            // out is better than failing and retrying the whole sync.
+            .timeout(Duration::from_secs(180))
             .build()
             .expect("sync HTTP client configuration is valid")
     }))
@@ -493,7 +495,9 @@ pub async fn check_device_activation() -> Result<bool, Error> {
 
 pub enum AutoSyncResult {
     Skipped,
-    Completed { errors: Vec<String> },
+    /// `server_unavailable` is true when every error was the server being
+    /// unreachable or too slow.
+    Completed { errors: Vec<String>, server_unavailable: bool },
 }
 
 pub async fn run_auto_sync_cycle(app: &AppHandle) -> AutoSyncResult {
@@ -516,13 +520,18 @@ pub async fn run_auto_sync_cycle(app: &AppHandle) -> AutoSyncResult {
     crate::logger::Log::info("Sync cycle started");
     let mut perf = crate::perf::Perf::new("sync_cycle");
     let mut errors = Vec::new();
+    let mut server_unavailable = true;
     if let Err(e) = sync_impl(app).await {
+        server_unavailable &= e.is_server_unavailable();
         errors.push(format!("sync: {}", e));
     }
     perf.stage("upload");
     match device_logs_impl(None).await {
         Ok(pulled) => perf.note("pulled", pulled),
-        Err(e) => errors.push(format!("pull logs: {}", e)),
+        Err(e) => {
+            server_unavailable &= e.is_server_unavailable();
+            errors.push(format!("pull logs: {}", e));
+        }
     }
     perf.stage("download");
     perf.note("errors", errors.len());
@@ -532,7 +541,7 @@ pub async fn run_auto_sync_cycle(app: &AppHandle) -> AutoSyncResult {
     } else {
         crate::logger::Log::error(format!("Sync cycle failed: {}", errors.join("; ")));
     }
-    AutoSyncResult::Completed { errors }
+    AutoSyncResult::Completed { errors, server_unavailable }
 }
 
 #[tauri::command]
@@ -546,7 +555,7 @@ pub async fn sync_now(app: AppHandle) -> Result<(), Error> {
         AutoSyncResult::Skipped => {
             return Err(Error::new(anyhow!("Device not registered")));
         }
-        AutoSyncResult::Completed { errors } => {
+        AutoSyncResult::Completed { errors, .. } => {
             if errors.is_empty() {
                 let _ = crate::logger::Log::result("Native emit", app.emit("sync-successful", ()));
             } else {
