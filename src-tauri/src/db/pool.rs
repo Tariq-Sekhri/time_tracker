@@ -15,8 +15,8 @@ use serde::Serialize;
 static POOL: Mutex<Option<SqlitePool>> = Mutex::new(None);
 static POOL_INIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-// Development never follows a custom location, so it cannot open the real database.
-const FIXED_DB_PATH: bool = cfg!(debug_assertions);
+// Dev and beta never follow a custom location, so they can't be pointed at the real database.
+const FIXED_DB_PATH: bool = cfg!(debug_assertions) || crate::instance::IS_BETA;
 
 fn app_data_time_tracker_dir() -> PathBuf {
     crate::instance::data_dir()
@@ -29,6 +29,8 @@ fn database_location_config_path() -> PathBuf {
 fn default_db_path() -> PathBuf {
     let db_filename = if cfg!(debug_assertions) {
         "apptest.db"
+    } else if crate::instance::IS_BETA {
+        "app-beta.db"
     } else {
         "app.db"
     };
@@ -438,9 +440,9 @@ async fn prepare_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::raw_sql(include_str!("../../migrations/0015_afk_sync.sql")).execute(pool).await?;
     sqlx::raw_sql(include_str!("../../migrations/0016_active_tracking_logs.sql")).execute(pool).await?;
     sqlx::raw_sql(include_str!("../../migrations/0018_afk_sync_indexes.sql")).execute(pool).await?;
+    crate::db::tables::app_metadata_kv::clear_unregistered_server_address(pool).await?;
     Ok(())
 }
-    crate::db::tables::app_metadata_kv::clear_unregistered_server_address(pool).await?;
 
 async fn run_schema_repair(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     validation::validate_and_repair_database(pool)

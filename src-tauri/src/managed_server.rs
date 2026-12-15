@@ -19,7 +19,8 @@ const VERSION: &str = "0.2.0";
 const DOWNLOAD_ROOT: &str =
     "https://github.com/Tariq-Sekhri/Time-Tracker-Backend/releases/download";
 const MAX_BINARY_SIZE: u64 = 64 * 1024 * 1024;
-const DEFAULT_PORT: u16 = 8765;
+// Beta defaults to another port so its server can run beside the real one.
+const DEFAULT_PORT: u16 = if crate::instance::IS_BETA { 8766 } else { 8765 };
 static CONTROL: Mutex<()> = Mutex::const_new(());
 static LOCAL_HTTP: OnceLock<reqwest::Client> = OnceLock::new();
 

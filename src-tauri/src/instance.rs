@@ -4,11 +4,13 @@ use std::sync::OnceLock;
 
 static INSTANCE: OnceLock<InstanceConfig> = OnceLock::new();
 
+pub const IS_BETA: bool = cfg!(feature = "beta");
+// Beta has its own data and its own server identity, so it may sync.
 pub const SYNC_ENABLED: bool = !cfg!(debug_assertions);
 
 const STABLE_DATA_DIR_NAME: &str = "time-tracker";
-const DATA_DIR_NAME: &str = if cfg!(debug_assertions) { "time-tracker-dev" } else { STABLE_DATA_DIR_NAME };
-const DISPLAY_NAME: &str = if cfg!(debug_assertions) { "Time Tracker (Dev)" } else { "Time Tracker" };
+const DATA_DIR_NAME: &str = if cfg!(debug_assertions) { "time-tracker-dev" } else if IS_BETA { "time-tracker-beta" } else { STABLE_DATA_DIR_NAME };
+const DISPLAY_NAME: &str = if cfg!(debug_assertions) { "Time Tracker (Dev)" } else if IS_BETA { "Time Tracker Beta" } else { "Time Tracker" };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct InstanceConfig {
