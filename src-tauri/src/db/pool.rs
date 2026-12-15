@@ -440,6 +440,7 @@ async fn prepare_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::raw_sql(include_str!("../../migrations/0018_afk_sync_indexes.sql")).execute(pool).await?;
     Ok(())
 }
+    crate::db::tables::app_metadata_kv::clear_unregistered_server_address(pool).await?;
 
 async fn run_schema_repair(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     validation::validate_and_repair_database(pool)

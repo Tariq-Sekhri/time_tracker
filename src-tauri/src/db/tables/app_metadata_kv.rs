@@ -31,6 +31,42 @@ pub async fn metadata_set(pool: &SqlitePool, key: &str, value: &str) -> Result<(
     Ok(())
 }
 
+const META_UNREGISTERED_SERVER_CLEARED: &str = "unregistered_server_cleared_v1";
+
+/// Older versions saved a server address on install. Once per database, forget an address
+/// this device never registered with, so the user has to enter their own.
+pub async fn clear_unregistered_server_address(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    if metadata_get_tx(&mut tx, META_UNREGISTERED_SERVER_CLEARED).await?.is_none() {
+        let registered: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM devices WHERE kind = 'local' AND token IS NOT NULL)",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if !registered {
+            sqlx::query("DELETE FROM app_metadata WHERE key IN (?1, 'sync_server_id')")
+                .bind(SERVER_IP)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query("INSERT INTO app_metadata (key, value) VALUES (?1, '1')")
+            .bind(META_UNREGISTERED_SERVER_CLEARED)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await
+}
+
+async fn metadata_get_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    key: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, String>("SELECT value FROM app_metadata WHERE key = ?1")
+        .bind(key)
+        .fetch_optional(&mut **tx)
+        .await
+}
+
 #[tauri::command]
 pub async fn get_server_ip() -> Result<Option<String>, Error> {
     let pool = get_pool().await?;
