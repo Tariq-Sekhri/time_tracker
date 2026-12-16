@@ -12,7 +12,13 @@ import {useToast} from "../Componants/Toast.tsx";
 import {toErrorString} from "../types/common.ts";
 import type {useSyncTimer} from "../hooks/useSyncTimer.ts";
 import {invokeOrThrow} from "../utils.ts";
-import {invokeDevSync, resetDevSync, subscribeDevSyncEvents} from "../devSync.ts";
+import {
+    getDevTailscaleRunning,
+    invokeDevSync,
+    resetDevSync,
+    setDevTailscaleRunning,
+    subscribeDevSyncEvents,
+} from "../devSync.ts";
 
 function formatCountdown(seconds: number) {
     const mins = Math.floor(seconds / 60);
@@ -65,13 +71,23 @@ function useDevSyncTimer(): ReturnType<typeof useSyncTimer> {
     return {countdownSeconds, isSyncing, isWaitingForServer: false, setCountdownSeconds, setIsSyncing};
 }
 
-function DevSyncControls({onResetSimulation}: {onResetSimulation: () => void}) {
+function DevSyncControls({
+    devTailscaleOn,
+    onToggleDevTailscale,
+    onResetSimulation,
+}: {
+    devTailscaleOn: boolean;
+    onToggleDevTailscale: () => void;
+    onResetSimulation: () => void;
+}) {
     const devSyncTimer = useDevSyncTimer();
     return (
         <SyncControls
             syncTimer={devSyncTimer}
             invoke={invokeDevSync}
             isDevSimulated
+            devTailscaleOn={devTailscaleOn}
+            onToggleDevTailscale={onToggleDevTailscale}
             onResetSimulation={onResetSimulation}
         />
     );
@@ -80,16 +96,30 @@ function DevSyncControls({onResetSimulation}: {onResetSimulation: () => void}) {
 function DevSyncSandbox() {
     const [devClient] = useState(() => new QueryClient({defaultOptions: {queries: {retry: false}}}));
     const [simKey, setSimKey] = useState(0);
+    const [tailscaleOn, setTailscaleOn] = useState(() => getDevTailscaleRunning());
+
+    const onToggleDevTailscale = () => {
+        const next = !tailscaleOn;
+        setDevTailscaleRunning(next);
+        setTailscaleOn(next);
+        void devClient.invalidateQueries({queryKey: ["sync", "managedServer"]});
+    };
 
     const onResetSimulation = () => {
         resetDevSync();
+        setTailscaleOn(true);
         devClient.clear();
         setSimKey((k) => k + 1);
     };
 
     return (
         <QueryClientProvider client={devClient}>
-            <DevSyncControls key={simKey} onResetSimulation={onResetSimulation} />
+            <DevSyncControls
+                key={simKey}
+                devTailscaleOn={tailscaleOn}
+                onToggleDevTailscale={onToggleDevTailscale}
+                onResetSimulation={onResetSimulation}
+            />
         </QueryClientProvider>
     );
 }
@@ -98,11 +128,15 @@ function SyncControls({
     syncTimer,
     invoke = invokeOrThrow,
     isDevSimulated = false,
+    devTailscaleOn = true,
+    onToggleDevTailscale,
     onResetSimulation,
 }: {
     syncTimer: ReturnType<typeof useSyncTimer>;
     invoke?: SyncInvoker;
     isDevSimulated?: boolean;
+    devTailscaleOn?: boolean;
+    onToggleDevTailscale?: () => void;
     onResetSimulation?: () => void;
 }) {
     const isDemo = import.meta.env.VITE_DEMO === "true";
@@ -425,15 +459,26 @@ function SyncControls({
                         <p>
                             Backend sync is disabled in dev mode. This screen is a local UI simulation — no server is contacted and your dev database is untouched.
                         </p>
-                        {onResetSimulation && (
-                            <button
-                                type="button"
-                                onClick={onResetSimulation}
-                                className="px-3 py-1.5 rounded bg-amber-800/60 hover:bg-amber-700/70 text-amber-100 text-xs font-medium shrink-0"
-                            >
-                                Reset simulation
-                            </button>
-                        )}
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {onToggleDevTailscale && (
+                                <button
+                                    type="button"
+                                    onClick={onToggleDevTailscale}
+                                    className="px-3 py-1.5 rounded bg-amber-800/60 hover:bg-amber-700/70 text-amber-100 text-xs font-medium"
+                                >
+                                    {devTailscaleOn ? "Tailscale: On" : "Tailscale: Off"}
+                                </button>
+                            )}
+                            {onResetSimulation && (
+                                <button
+                                    type="button"
+                                    onClick={onResetSimulation}
+                                    className="px-3 py-1.5 rounded bg-amber-800/60 hover:bg-amber-700/70 text-amber-100 text-xs font-medium"
+                                >
+                                    Reset simulation
+                                </button>
+                            )}
+                        </div>
                     </div>
                 )}
 

@@ -91,7 +91,12 @@ fn route_source(target: SocketAddrV4) -> Option<Ipv4Addr> {
 }
 
 fn suggested_ip() -> Option<Ipv4Addr> {
-    route_source(SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251), 5353)).filter(Ipv4Addr::is_private)
+    route_source(SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 80))
+        .filter(Ipv4Addr::is_private)
+        .or_else(|| {
+            route_source(SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251), 5353))
+                .filter(Ipv4Addr::is_private)
+        })
 }
 
 /// This computer's Tailscale address, when Tailscale is running (it routes 100.100.100.100).
@@ -237,17 +242,23 @@ async fn state() -> Result<Status> {
         _ => false,
     };
     let port = config.as_ref().map_or(DEFAULT_PORT, |config| config.port);
+    let local_ip = suggested_ip();
+    let ts_ip = tailscale_ip();
     Ok(Status {
         supported: distribution().is_some(),
         firewall_supported: cfg!(windows),
         installed,
         running,
-        address: config
-            .as_ref()
-            .map(|config| format!("http://{}:{port}", config.address)),
+        address: config.as_ref().and_then(|config| {
+            if config.address.is_unspecified() {
+                local_ip.or(ts_ip).map(|ip| format!("http://{ip}:{port}"))
+            } else {
+                Some(format!("http://{}:{port}", config.address))
+            }
+        }),
         local_address: installed.then(|| format!("http://127.0.0.1:{port}")),
-        suggested_ip: suggested_ip(),
-        tailscale_ip: tailscale_ip(),
+        suggested_ip: local_ip,
+        tailscale_ip: ts_ip,
         bind_ip: config.map(|config| config.address),
         port,
     })
@@ -348,12 +359,22 @@ pub async fn managed_server_setup(
     let _guard = CONTROL.lock().await;
     let [first, second, _, _] = address.octets();
     let overlay_address = first == 100 && (64..=127).contains(&second);
-    if port == 0 || !(address.is_loopback() || address.is_private() || overlay_address) {
+    if port == 0 || !(address.is_unspecified() || address.is_loopback() || address.is_private() || overlay_address) {
         return Err(anyhow!(
             "Choose a local, private-network, or VPN IPv4 address and a valid port"
         )
         .into());
     }
+    // Backend v0.2.0 binds config.address and then also 127.0.0.1 on the same port,
+    // which succeeds with 0.0.0.0 on Windows but returns EADDRINUSE on Linux.
+    #[cfg(target_os = "linux")]
+    let address = if address.is_unspecified() {
+        tailscale_ip()
+            .or_else(suggested_ip)
+            .unwrap_or(Ipv4Addr::LOCALHOST)
+    } else {
+        address
+    };
     let existing = configuration()?;
     if let Some(config) = &existing {
         if running(config).await {
@@ -472,7 +493,7 @@ pub async fn managed_server_allow_lan() -> Result<(), Error> {
     ensure_enabled()?;
     let _guard = CONTROL.lock().await;
     let config = configuration()?.context("Set up a sync server first")?;
-    if !config.address.is_private() || !executable()?.is_file() {
+    if !(config.address.is_private() || config.address.is_unspecified()) || !executable()?.is_file() {
         return Err(
             anyhow!("Select this computer's private Wi-Fi or Ethernet address first").into(),
         );
@@ -486,6 +507,12 @@ pub async fn managed_server_allow_lan() -> Result<(), Error> {
         )
     }
     let executable = executable()?.to_string_lossy().replace('\'', "''");
+    // A server bound to every interface needs no local-address filter on the rule.
+    let local_address_filter = if config.address.is_unspecified() {
+        String::new()
+    } else {
+        format!("-LocalAddress '{}' ", config.address)
+    };
     use std::hash::{Hash, Hasher};
     let mut identity = std::collections::hash_map::DefaultHasher::new();
     root().hash(&mut identity);
@@ -495,9 +522,9 @@ pub async fn managed_server_allow_lan() -> Result<(), Error> {
          $rule='{}'; \
          if (Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue) {{ Remove-NetFirewallRule -Name $rule }}; \
          New-NetFirewallRule -Name $rule -DisplayName 'Time Tracker Sync Server' -Direction Inbound \
-         -Action Allow -Profile Private -Protocol TCP -Program '{}' -LocalAddress '{}' -LocalPort {} \
+         -Action Allow -Profile Private -Protocol TCP -Program '{}' {local_address_filter}-LocalPort {} \
          -RemoteAddress LocalSubnet | Out-Null",
-        rule, executable, config.address, config.port
+        rule, executable, config.port
     ));
     let launcher = encoded(&format!(
         "$ErrorActionPreference='Stop'; \
