@@ -1,101 +1,6 @@
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#07070b">
-<title>2026 Wrapped · Time Tracker demo</title>
-<style>
-:root{
-  --bg:#07070b; --ink:#f5f5f7; --dim:#a1a1ad; --line:rgba(255,255,255,.12);
-  --gaming:#2eff89; --watching:#fff700; --music:#ec4899; --coding:#5b7cff; --social:#7c86ff;
-  --font: "Segoe UI Variable Display","Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;
-}
-*{box-sizing:border-box;margin:0;padding:0}
-html,body{height:100%;background:var(--bg);color:var(--ink);font-family:var(--font);overflow:hidden;-webkit-tap-highlight-color:transparent}
-#stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
-.deck{position:relative;width:min(100vw, calc(100dvh * 0.5625));height:100dvh;max-height:100dvh;overflow:hidden;background:#000}
-@media (min-width:700px){.deck{height:min(100dvh - 32px, 900px);width:min(520px, calc((100dvh - 32px)*.5625));border-radius:22px;box-shadow:0 30px 80px rgba(0,0,0,.6)}}
-.bars{position:absolute;top:10px;left:12px;right:12px;display:flex;gap:4px;z-index:20}
-.bars i{flex:1;height:3px;border-radius:3px;background:rgba(255,255,255,.25);overflow:hidden}
-.bars i b{display:block;height:100%;width:0;background:#fff}
-.bars i.done b{width:100%}
-.bars i.on b{animation:fill var(--dur,7s) linear forwards}
-.paused .bars i.on b{animation-play-state:paused}
-@keyframes fill{to{width:100%}}
-.topline{position:absolute;top:22px;left:16px;right:16px;display:flex;justify-content:space-between;align-items:center;z-index:20;font-size:13px;font-weight:600;color:rgba(255,255,255,.85)}
-.topline button{background:none;border:0;color:inherit;font:inherit;padding:8px;cursor:pointer;min-width:40px;min-height:40px}
-.slide{position:absolute;inset:0;padding:78px 26px 34px;display:flex;flex-direction:column;opacity:0;pointer-events:none;transition:opacity .35s ease;overflow:hidden}
-.slide.on{opacity:1;pointer-events:auto}
-.tapl,.tapr{position:absolute;top:60px;bottom:0;z-index:10}
-.tapl{left:0;width:30%}.tapr{right:0;width:70%}
-.kicker{font-size:15px;font-weight:700;letter-spacing:.02em;text-transform:uppercase;opacity:.85}
-h1,h2{font-weight:900;letter-spacing:-.035em;line-height:.95}
-h1{font-size:clamp(44px,13vw,68px)}
-h2{font-size:clamp(32px,9vw,46px)}
-.huge{font-size:clamp(76px,25vw,132px);font-weight:900;letter-spacing:-.06em;line-height:.85}
-.sub{font-size:18px;line-height:1.35;font-weight:500;opacity:.92;margin-top:14px}
-.small{font-size:15px;opacity:.8}
-.grow{flex:1}
-.on .a{animation:rise .7s cubic-bezier(.2,.8,.2,1) both}
-.on .a2{animation-delay:.15s}.on .a3{animation-delay:.3s}.on .a4{animation-delay:.45s}.on .a5{animation-delay:.6s}.on .a6{animation-delay:.75s}.on .a7{animation-delay:.9s}
-@keyframes rise{from{opacity:0;transform:translateY(26px) scale(.98)}to{opacity:1;transform:none}}
-.on .pop{animation:pop .8s cubic-bezier(.2,1.4,.3,1) both .2s}
-@keyframes pop{from{opacity:0;transform:scale(.4) rotate(-6deg)}to{opacity:1;transform:none}}
-.list{list-style:none;display:flex;flex-direction:column;gap:10px;margin-top:22px}
-.list li{display:flex;align-items:center;gap:14px;font-size:19px;font-weight:700}
-.list .n{width:28px;font-size:22px;font-weight:900;opacity:.6;text-align:right}
-.list .t{flex:1;min-width:0}
-.list .t span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.list .t em{display:block;font-style:normal;font-size:14px;font-weight:500;opacity:.75}
-.list .v{font-size:15px;font-weight:700;opacity:.85;white-space:nowrap}
-.bar{height:10px;border-radius:6px;background:currentColor;opacity:.9;margin-top:6px;transform-origin:left;transform:scaleX(0)}
-.on .bar{animation:grow 1s cubic-bezier(.2,.8,.2,1) forwards}
-@keyframes grow{to{transform:scaleX(var(--w,1))}}
-.chip{display:inline-block;padding:6px 12px;border-radius:999px;font-size:14px;font-weight:700;background:rgba(0,0,0,.18)}
-.blob{position:absolute;border-radius:50%;filter:blur(40px);opacity:.55;pointer-events:none}
-.on .blob{animation:drift 9s ease-in-out infinite alternate}
-@keyframes drift{to{transform:translate(30px,-40px) scale(1.15)}}
-.months{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:20px}
-.months div{border-radius:12px;padding:10px;background:rgba(0,0,0,.28);min-height:72px;display:flex;flex-direction:column;justify-content:space-between}
-.months b{font-size:12px;opacity:.7;letter-spacing:.06em}
-.months span{font-size:15px;font-weight:800;line-height:1.1}
-.months em{font-style:normal;font-size:12px;opacity:.7}
-.stack{display:flex;height:58px;border-radius:14px;overflow:hidden;margin-top:24px}
-.stack i{display:block;height:100%;transform-origin:left;transform:scaleX(0)}
-.on .stack i{animation:grow .9s cubic-bezier(.2,.8,.2,1) forwards}
-.legend{display:grid;grid-template-columns:1fr 1fr;gap:10px 14px;margin-top:20px}
-.legend div{display:flex;align-items:center;gap:8px;font-size:15px;font-weight:600}
-.legend i{width:12px;height:12px;border-radius:4px;flex:none}
-.legend span{opacity:.7;margin-left:auto;font-weight:500}
-svg{display:block}
-.vinyl{width:min(64vw,280px);aspect-ratio:1;border-radius:50%;margin:18px auto 0;background:repeating-radial-gradient(circle,#111 0 2px,#1c1c1c 2px 4px);position:relative;box-shadow:0 20px 60px rgba(0,0,0,.5)}
-.vinyl::after{content:"";position:absolute;inset:36%;border-radius:50%;background:var(--music);box-shadow:inset 0 0 0 6px rgba(0,0,0,.25)}
-.on .vinyl{animation:spin 4s linear infinite}
-@keyframes spin{to{transform:rotate(360deg)}}
-.poster{background:#0d0d12;border-radius:18px;padding:18px;display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:16px;border:1px solid var(--line)}
-.poster div{border-radius:12px;padding:12px;min-height:84px}
-.poster b{display:block;font-size:12px;letter-spacing:.06em;text-transform:uppercase;opacity:.75}
-.poster span{display:block;font-size:18px;font-weight:900;line-height:1.1;margin-top:6px;letter-spacing:-.02em}
-.poster em{display:block;font-style:normal;font-size:13px;opacity:.75;margin-top:4px}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:0 22px;border-radius:999px;border:0;font:inherit;font-weight:800;font-size:16px;cursor:pointer;background:#fff;color:#000;position:relative;z-index:15}
-.hint{position:absolute;bottom:18px;left:0;right:0;text-align:center;font-size:13px;opacity:.6}
-.dark{color:#0a0a0a}
-.dark .bars i{background:rgba(0,0,0,.2)}
-</style>
-</head>
-<body>
-<div id="stage"><div class="deck" id="deck">
-  <div class="bars" id="bars"></div>
-  <div class="topline"><span id="label">2026 Wrapped</span><span><button id="pause" aria-label="Pause">❚❚</button></span></div>
-  <div id="slides"></div>
-  <div class="tapl" id="prev" aria-label="Previous"></div>
-  <div class="tapr" id="next" aria-label="Next"></div>
-</div></div>
-<script type="module">
-import WRAPPED from "./data.json";
-try { localStorage.setItem("time-tracker:wrapped-2026-opened", "1"); } catch {}
-const $ = (s, el = document) => el.querySelector(s);
+// @ts-nocheck
+// Generated from the Wrapped prototype by time-wrapped-categories/tools/export_demo.py. Edit the prototype, not this file.
+// Every value is passed through esc() before it reaches the HTML.
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => Math.round(n).toLocaleString('en-US');
 const fmtH = h => h >= 10 ? fmt(h) + 'h' : (Math.round(h * 10) / 10) + 'h';
@@ -138,7 +43,7 @@ function spark(months, color) {
   }).join('')}</svg>`;
 }
 
-function build(D) {
+export function build(D) {
   const G = D.categories.Gaming, W = D.categories.Watching, M = D.categories.Music, K = D.categories.Coding, S = D.categories.Social;
   const S_ = [];
   const slide = (bg, html, opts = {}) => S_.push({bg, html, ...opts});
@@ -323,50 +228,8 @@ function build(D) {
       <div style="background:rgba(255,255,255,.06)"><b>Peak hour</b><span>${hourStr(D.peakHour)}</span><em>${D.peakHour < 4 || D.peakHour >= 22 ? 'night owl' : D.peakHour < 12 ? 'early bird' : D.peakHour < 17 ? 'daytime' : 'evening'}</em></div>
     </div>
     <div class="grow"></div>
-    <div class="a a3" style="display:flex;gap:10px;justify-content:center"><button class="btn" id="replay">↺ Replay</button></div>
+    <div class="a a3" style="display:flex;gap:10px;justify-content:center"><button class="btn" data-replay>↺ Replay</button></div>
     <p class="hint">Demo · sample year for a made-up user</p>`, {label:'Summary', dur:0});
 
   return S_;
 }
-
-(async () => {
-  const D = WRAPPED;
-  const slides = build(D);
-  const host = $('#slides'), bars = $('#bars'), deck = $('#deck');
-  host.innerHTML = slides.map(s => `<section class="slide${s.dark ? ' dark' : ''}" style="background:${s.bg}">${s.html}</section>`).join('');
-  bars.innerHTML = slides.map(() => '<i><b></b></i>').join('');
-  const els = [...host.children], barEls = [...bars.children];
-  let i = 0, timer = null, paused = false;
-  const DUR = 7000;
-  const fromHash = () => { const n = parseInt(location.hash.slice(1), 10); return Number.isFinite(n) ? Math.min(Math.max(n - 1, 0), slides.length - 1) : 0; };
-  function show(n) {
-    i = Math.min(Math.max(n, 0), slides.length - 1);
-    els.forEach((el, k) => { el.classList.toggle('on', k === i); });
-    barEls.forEach((b, k) => { b.className = k < i ? 'done' : ''; });
-    void barEls[i].offsetWidth; barEls[i].className = 'on';
-    deck.classList.toggle('dark', !!slides[i].dark);
-    $('#label').textContent = slides[i].label || '';
-    history.replaceState(null, '', '#' + (i + 1));
-    schedule();
-  }
-  function schedule() {
-    clearTimeout(timer);
-    const d = slides[i].dur ?? DUR;
-    deck.style.setProperty('--dur', (d || 1e9) + 'ms');
-    if (!paused && d && i < slides.length - 1) timer = setTimeout(() => show(i + 1), d);
-  }
-  $('#next').onclick = () => show(i + 1);
-  $('#prev').onclick = () => show(i - 1);
-  $('#pause').onclick = () => { paused = !paused; deck.classList.toggle('paused', paused); $('#pause').textContent = paused ? '▶' : '❚❚'; if (paused) clearTimeout(timer); else schedule(); };
-  document.addEventListener('keydown', e => {
-    if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); show(i + 1); }
-    if (e.key === 'ArrowLeft') show(i - 1);
-  });
-  host.addEventListener('click', e => { if (e.target.id === 'replay') show(0); });
-  // the replay button sits under the tap zones; lift it
-  const rp = document.getElementById('replay'); if (rp) rp.addEventListener('click', e => { e.stopPropagation(); show(0); });
-  show(fromHash());
-})();
-</script>
-</body>
-</html>
