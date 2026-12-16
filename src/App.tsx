@@ -1,5 +1,6 @@
 import {useRegexNavigation} from "./stores/regexNavigationStore.ts";
 import WhatsNew from "./Componants/WhatsNew.tsx";
+import WrappedPrompt from "./Componants/WrappedPrompt.tsx";
 import "./App.css";
 import {useState, useEffect} from "react";
 import {useQueryClient} from "@tanstack/react-query";
@@ -414,6 +415,7 @@ export default function App() {
         <ToastProvider>
             <AppInner/>
             <WhatsNew/>
+            <WrappedPrompt/>
         </ToastProvider>
     );
 }

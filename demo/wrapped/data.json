@@ -1,0 +1,384 @@
+{
+ "year": 2026,
+ "generatedAt": "2026-12-16T02:04",
+ "range": {
+  "from": "2026-01-01",
+  "to": "2026-12-15"
+ },
+ "totalHours": 1225.7,
+ "activeDays": 302,
+ "peakHour": 11,
+ "hoursOfDay": [
+  0.0,
+  0.0,
+  0.0,
+  0.0,
+  0.0,
+  0.0,
+  0.0,
+  0.0,
+  0.0,
+  109.4,
+  228.4,
+  234.9,
+  130.4,
+  88.0,
+  104.8,
+  138.2,
+  80.8,
+  24.4,
+  6.3,
+  0.6,
+  61.7,
+  17.8,
+  0.0,
+  0.0
+ ],
+ "months": [
+  97.3,
+  93.4,
+  108.6,
+  115.2,
+  116.6,
+  116.3,
+  98.3,
+  117.7,
+  98.0,
+  116.4,
+  94.9,
+  53.0
+ ],
+ "split": [
+  {
+   "name": "Art",
+   "hours": 435.7,
+   "color": "#f97316",
+   "key": null
+  },
+  {
+   "name": "Browsing",
+   "hours": 241.3,
+   "color": "#ff7300",
+   "key": "browsing"
+  },
+  {
+   "name": "Watching",
+   "hours": 237.6,
+   "color": "#fff700",
+   "key": "watching"
+  },
+  {
+   "name": "Miscellaneous",
+   "hours": 224.8,
+   "color": "#9c9c9c",
+   "key": "misc"
+  },
+  {
+   "name": "Social",
+   "hours": 63.8,
+   "color": "#5662f6",
+   "key": "social"
+  },
+  {
+   "name": "Gaming",
+   "hours": 22.5,
+   "color": "#2eff89",
+   "key": "gaming"
+  }
+ ],
+ "categories": {
+  "Gaming": {
+   "top": [
+    {
+     "name": "Minecraft",
+     "hours": 16.4
+    },
+    {
+     "name": "Roblox",
+     "hours": 6.1
+    }
+   ],
+   "gameOfMonth": [
+    {
+     "month": 1,
+     "name": "Minecraft",
+     "hours": 1.9
+    },
+    {
+     "month": 2,
+     "name": "Minecraft",
+     "hours": 1.3
+    },
+    {
+     "month": 3,
+     "name": "Minecraft",
+     "hours": 1.4
+    },
+    {
+     "month": 4,
+     "name": "Minecraft",
+     "hours": 1.8
+    },
+    {
+     "month": 5,
+     "name": "Roblox",
+     "hours": 1.2
+    },
+    {
+     "month": 6,
+     "name": "Minecraft",
+     "hours": 2.5
+    },
+    {
+     "month": 7,
+     "name": "Minecraft",
+     "hours": 1.4
+    },
+    {
+     "month": 8,
+     "name": "Minecraft",
+     "hours": 1.8
+    },
+    {
+     "month": 9,
+     "name": "Minecraft",
+     "hours": 0.7
+    },
+    {
+     "month": 10,
+     "name": "Minecraft",
+     "hours": 1.3
+    },
+    {
+     "month": 11,
+     "name": "Minecraft",
+     "hours": 1.1
+    },
+    {
+     "month": 12,
+     "name": "Minecraft",
+     "hours": 0.2
+    }
+   ],
+   "gamesPlayed": 2,
+   "launcherHours": 0.0,
+   "longest": {
+    "name": "Minecraft",
+    "hours": 0.5,
+    "date": "2026-01-06",
+    "startHour": 16
+   },
+   "hours": 22.5,
+   "displayName": "Gaming",
+   "months": [
+    2.3,
+    1.7,
+    1.7,
+    2.7,
+    2.3,
+    3.0,
+    1.7,
+    2.5,
+    1.0,
+    1.9,
+    1.3,
+    0.3
+   ]
+  },
+  "Watching": {
+   "platforms": [
+    {
+     "name": "YouTube",
+     "hours": 158.2
+    },
+    {
+     "name": "Netflix",
+     "hours": 68.8
+    },
+    {
+     "name": "Crunchyroll",
+     "hours": 10.7
+    }
+   ],
+   "topShows": [
+    {
+     "name": "Arcane",
+     "hours": 26.7
+    },
+    {
+     "name": "Wednesday",
+     "hours": 11.0
+    },
+    {
+     "name": "Frieren: Beyond Journey’s End",
+     "hours": 10.7
+    },
+    {
+     "name": "Stranger Things",
+     "hours": 6.7
+    }
+   ],
+   "topChannels": [
+    {
+     "name": "Proko",
+     "hours": 24.1
+    },
+    {
+     "name": "Forest Spirit",
+     "hours": 10.6
+    },
+    {
+     "name": "Episode 4",
+     "hours": 5.6
+    },
+    {
+     "name": "A Video Essay",
+     "hours": 5.1
+    }
+   ],
+   "topVideos": [
+    {
+     "name": "How to Draw Hands (Easy Method) - Proko",
+     "hours": 24.1
+    },
+    {
+     "name": "Color Theory for Beginners",
+     "hours": 16.7
+    },
+    {
+     "name": "Drawing My OC in 5 Styles",
+     "hours": 14.2
+    },
+    {
+     "name": "Speedpaint - Forest Spirit",
+     "hours": 10.6
+    },
+    {
+     "name": "Why Your Art Looks Flat (and how to fix it)",
+     "hours": 10.3
+    }
+   ],
+   "videosWatched": 20,
+   "afterMidnightHours": 0.0,
+   "peak": {
+    "date": "2026-09-18",
+    "hours": 2.1,
+    "activeDays": 302
+   },
+   "hours": 237.6,
+   "displayName": "Watching",
+   "months": [
+    17.5,
+    16.2,
+    20.9,
+    24.4,
+    20.9,
+    19.1,
+    22.0,
+    21.3,
+    20.4,
+    25.7,
+    17.0,
+    12.3
+   ]
+  },
+  "Social": {
+   "apps": [
+    {
+     "name": "Discord",
+     "hours": 42.8
+    },
+    {
+     "name": "WhatsApp",
+     "hours": 21.0
+    }
+   ],
+   "servers": [
+    {
+     "name": "Doodle Club",
+     "hours": 21.5
+    }
+   ],
+   "dms": [
+    {
+     "name": "jules",
+     "hours": 21.3
+    }
+   ],
+   "hours": 63.8,
+   "displayName": "Social",
+   "months": [
+    4.3,
+    4.8,
+    6.5,
+    5.2,
+    6.3,
+    6.7,
+    4.4,
+    6.1,
+    4.7,
+    5.6,
+    6.5,
+    2.7
+   ]
+  }
+ },
+ "notInWrapped": [
+  {
+   "name": "Music",
+   "why": "not enough time tracked"
+  },
+  {
+   "name": "Coding",
+   "why": "category deleted"
+  }
+ ],
+ "custom": [
+  {
+   "name": "Art",
+   "color": "#f97316",
+   "hours": 435.7,
+   "apps": [
+    {
+     "name": "CLIP STUDIO PAINT PRO",
+     "hours": 200.0
+    },
+    {
+     "name": "Krita",
+     "hours": 99.0
+    },
+    {
+     "name": "Adobe Photoshop",
+     "hours": 74.6
+    },
+    {
+     "name": "Aseprite",
+     "hours": 62.0
+    }
+   ],
+   "months": [
+    35.5,
+    32.3,
+    39.6,
+    38.9,
+    43.3,
+    43.2,
+    33.1,
+    42.1,
+    33.4,
+    39.3,
+    35.4,
+    19.6
+   ],
+   "streak": {
+    "days": 31,
+    "end": "2026-10-28"
+   },
+   "peak": {
+    "date": "2026-04-17",
+    "hours": 2.9,
+    "activeDays": 302
+   }
+  }
+ ]
+}

@@ -38,6 +38,8 @@ export default defineConfig(async ({command}) => ({
     build: {
         outDir: path.resolve(dir, "dist"),
         emptyOutDir: true,
+        // The demo also ships the Wrapped recap page (demo/wrapped/), built from the Wrapped prototype.
+        rollupOptions: {input: {main: path.resolve(dir, "../index.html"), wrapped: path.resolve(dir, "wrapped/index.html")}},
     },
     server: {
         port: 1420,
