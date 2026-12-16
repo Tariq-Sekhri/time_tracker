@@ -217,13 +217,21 @@ function NumberSettingField({
                 <input
                     type="number"
                     step={1}
+                    min={min ?? undefined}
+                    max={max ?? undefined}
                     disabled={locked || !field}
                     value={draft}
                     onFocus={() => {
                         focusedRef.current = true;
                     }}
                     onChange={(e) => setDraft(e.target.value)}
-                    onKeyDown={blurOnEnter}
+                    onKeyDown={(e) => {
+                        if (min != null && min >= 0 && (e.key === "-" || e.key === "e" || e.key === "E")) {
+                            e.preventDefault();
+                            return;
+                        }
+                        blurOnEnter(e);
+                    }}
                     onBlur={handleBlur}
                     className="w-28 px-2 py-1 bg-gray-800 text-white rounded text-sm disabled:opacity-50"
                 />
