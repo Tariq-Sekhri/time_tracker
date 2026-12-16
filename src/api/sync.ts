@@ -1,5 +1,7 @@
 import { invokeOrThrow } from "../utils.ts";
 
+export type SyncInvoker = <T>(command: string, args?: Record<string, any>) => Promise<T>;
+
 export type DeviceState =
     | { Local: { token: string } }
     | { Remote: { is_tracking: boolean } };
@@ -27,77 +29,68 @@ export type UpdateDevice = {
     in_stats?: boolean;
 };
 
-export async function getServerIp(): Promise<string | null> {
-    return invokeOrThrow<string | null>("get_server_ip");
+/** Create a typed sync API bound to the given command invoker. */
+export function createSyncApi(invoke: SyncInvoker = invokeOrThrow) {
+    return {
+        getServerIp: (): Promise<string | null> => invoke<string | null>("get_server_ip"),
+        setServerIp: async (serverIp: string): Promise<void> => {
+            await invoke("set_server_ip", { serverIp });
+        },
+        checkSyncServer: (ip: string): Promise<string> => invoke<string>("check", { ip }),
+        getLocalDeviceName: (): Promise<string> => invoke<string>("get_local_device_name"),
+        registerDevice: async (name: string, role: DeviceRole): Promise<void> => {
+            await invoke("register", { name, role });
+        },
+        checkDeviceActivation: (): Promise<boolean> => invoke<boolean>("check_device_activation"),
+        uploadAllLogs: (): Promise<number> => invoke<number>("upload_all_logs"),
+        reuploadAllLogs: (): Promise<number> => invoke<number>("reupload_all_logs"),
+        getSyncCountdown: (): Promise<number | null> => invoke<number | null>("get_sync_countdown"),
+        syncNow: async (): Promise<void> => {
+            await invoke("sync_now");
+        },
+        syncLogs: async (): Promise<void> => {
+            await invoke("sync");
+        },
+        getSyncLevel: (): Promise<SyncLevel> => invoke<SyncLevel>("get_sync_level"),
+        setSyncLevel: (level: SyncLevel): Promise<SyncLevel> => invoke<SyncLevel>("set_sync_level", { level }),
+        getDevices: (): Promise<Device[]> => invoke<Device[]>("get_devices"),
+        fetchDeviceLogs: (deviceUuid?: string): Promise<number> =>
+            invoke<number>("device_logs", { deviceUuid: deviceUuid ?? null }),
+        setIsTracking: async (isTracking: boolean, uuid: string): Promise<void> => {
+            await invoke("set_is_tracking", { new: isTracking, uuid });
+        },
+        unsubscribeDevice: async (uuid: string): Promise<void> => {
+            await invoke("unsubscribe_device", { uuid });
+        },
+        updateDevice: async (update: UpdateDevice): Promise<void> => {
+            await invoke("update_device", { update });
+        },
+        getSyncDeviceRole: (): Promise<DeviceRole> => invoke<DeviceRole>("sync_device_role"),
+    };
 }
 
-export async function setServerIp(serverIp: string): Promise<void> {
-    await invokeOrThrow("set_server_ip", { serverIp });
-}
+const defaultSyncApi = createSyncApi();
 
-export async function checkSyncServer(ip: string): Promise<string> {
-    return invokeOrThrow<string>("check", { ip });
-}
-
-export async function getLocalDeviceName(): Promise<string> {
-    return invokeOrThrow<string>("get_local_device_name");
-}
-
-export async function registerDevice(name: string, role: DeviceRole): Promise<void> {
-    await invokeOrThrow("register", { name, role });
-}
-
-export async function checkDeviceActivation(): Promise<boolean> {
-    return invokeOrThrow<boolean>("check_device_activation");
-}
-
-export async function uploadAllLogs(): Promise<number> {
-    return invokeOrThrow<number>("upload_all_logs");
-}
-
-export async function reuploadAllLogs(): Promise<number> {
-    return invokeOrThrow<number>("reupload_all_logs");
-}
-
-export async function getSyncCountdown(): Promise<number | null> {
-    return invokeOrThrow<number | null>("get_sync_countdown");
-}
-
-export async function syncNow(): Promise<void> {
-    await invokeOrThrow("sync_now");
-}
-
-export async function syncLogs(): Promise<void> {
-    await invokeOrThrow("sync");
-}
-
-export async function getSyncLevel(): Promise<SyncLevel> {
-    return invokeOrThrow<SyncLevel>("get_sync_level");
-}
-
-export async function setSyncLevel(level: SyncLevel): Promise<SyncLevel> {
-    return invokeOrThrow<SyncLevel>("set_sync_level", { level });
-}
-
-export async function getDevices(): Promise<Device[]> {
-    return invokeOrThrow<Device[]>("get_devices");
-}
-
-export async function fetchDeviceLogs(deviceUuid?: string): Promise<number> {
-    return invokeOrThrow<number>("device_logs", { deviceUuid: deviceUuid ?? null });
-}
-
-export async function setIsTracking(isTracking: boolean, uuid: string): Promise<void> {
-    await invokeOrThrow("set_is_tracking", { new: isTracking, uuid });
-}
-
-export async function unsubscribeDevice(uuid: string): Promise<void> {
-    await invokeOrThrow("unsubscribe_device", { uuid });
-}
-
-export async function updateDevice(update: UpdateDevice): Promise<void> {
-    await invokeOrThrow("update_device", { update });
-}
+export const {
+    getServerIp,
+    setServerIp,
+    checkSyncServer,
+    getLocalDeviceName,
+    registerDevice,
+    checkDeviceActivation,
+    uploadAllLogs,
+    reuploadAllLogs,
+    getSyncCountdown,
+    syncNow,
+    syncLogs,
+    getSyncLevel,
+    setSyncLevel,
+    getDevices,
+    fetchDeviceLogs,
+    setIsTracking,
+    unsubscribeDevice,
+    updateDevice,
+} = defaultSyncApi;
 
 export function isRemoteDeviceTracked(device: Device): boolean {
     return "Remote" in device.state && device.state.Remote.is_tracking;

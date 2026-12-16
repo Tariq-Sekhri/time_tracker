@@ -1,23 +1,10 @@
 import {useEffect, useMemo, useRef, useState} from "react";
-import {useMutation, useQuery, useQueryClient} from "@tanstack/react-query";
+import {QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient} from "@tanstack/react-query";
 import {
-    checkSyncServer,
-    checkDeviceActivation,
-    fetchDeviceLogs,
-    getDevices,
-    getLocalDeviceName,
-    getServerIp,
-    getSyncCountdown,
-    getSyncLevel,
-    registerDevice,
-    setIsTracking,
-    setServerIp as persistServerIp,
-    setSyncLevel,
-    reuploadAllLogs,
-    syncNow,
-    unsubscribeDevice,
+    createSyncApi,
     type Device,
     type DeviceRole,
+    type SyncInvoker,
     type SyncLevel,
 } from "../api/sync.ts";
 import {ManagedServer, TailscaleHint, useManagedServerStatus} from "./ManagedServer.tsx";
@@ -25,6 +12,7 @@ import {useToast} from "../Componants/Toast.tsx";
 import {toErrorString} from "../types/common.ts";
 import type {useSyncTimer} from "../hooks/useSyncTimer.ts";
 import {invokeOrThrow} from "../utils.ts";
+import {invokeDevSync, resetDevSync, subscribeDevSyncEvents} from "../devSync.ts";
 
 function formatCountdown(seconds: number) {
     const mins = Math.floor(seconds / 60);
@@ -33,17 +21,92 @@ function formatCountdown(seconds: number) {
 }
 
 export default function Sync({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>}) {
+    const isDemo = import.meta.env.VITE_DEMO === "true";
     const {data: version, isPending} = useQuery({queryKey: ["app_version"], queryFn: () => invokeOrThrow<string>("get_app_version")});
     if (isPending) return <div className="p-6 text-gray-400">Loading...</div>;
-    if (version?.endsWith("-dev")) return <div className="p-6 text-white">
-        <h1 className="text-2xl font-bold mb-3">Sync</h1>
-        <p className="text-gray-400">Sync is disabled in dev mode.</p>
-    </div>;
+    if (!isDemo && version?.endsWith("-dev")) return <DevSyncSandbox />;
     return <SyncControls syncTimer={syncTimer} />;
 }
 
-function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>}) {
+function useDevSyncTimer(): ReturnType<typeof useSyncTimer> {
+    const queryClient = useQueryClient();
+    const [countdownSeconds, setCountdownSeconds] = useState<number | null>(null);
+    const [isSyncing, setIsSyncing] = useState(false);
+
+    useEffect(() => {
+        return subscribeDevSyncEvents((event) => {
+            if (event.type === "sync_started") {
+                setIsSyncing(true);
+                setCountdownSeconds(null);
+            } else if (event.type === "sync-successful") {
+                setIsSyncing(false);
+                void queryClient.invalidateQueries();
+            } else if (event.type === "count_down_to_sync") {
+                setIsSyncing(false);
+                setCountdownSeconds(event.seconds);
+            }
+        });
+    }, [queryClient]);
+
+    useEffect(() => {
+        if (countdownSeconds === null || countdownSeconds <= 0 || isSyncing) return;
+        const timer = window.setTimeout(() => {
+            const next = countdownSeconds - 1;
+            if (next <= 0) {
+                setCountdownSeconds(0);
+                void invokeDevSync("sync_now").catch(() => {});
+            } else {
+                setCountdownSeconds(next);
+            }
+        }, 1000);
+        return () => window.clearTimeout(timer);
+    }, [countdownSeconds, isSyncing]);
+
+    return {countdownSeconds, isSyncing, isWaitingForServer: false, setCountdownSeconds, setIsSyncing};
+}
+
+function DevSyncControls({onResetSimulation}: {onResetSimulation: () => void}) {
+    const devSyncTimer = useDevSyncTimer();
+    return (
+        <SyncControls
+            syncTimer={devSyncTimer}
+            invoke={invokeDevSync}
+            isDevSimulated
+            onResetSimulation={onResetSimulation}
+        />
+    );
+}
+
+function DevSyncSandbox() {
+    const [devClient] = useState(() => new QueryClient({defaultOptions: {queries: {retry: false}}}));
+    const [simKey, setSimKey] = useState(0);
+
+    const onResetSimulation = () => {
+        resetDevSync();
+        devClient.clear();
+        setSimKey((k) => k + 1);
+    };
+
+    return (
+        <QueryClientProvider client={devClient}>
+            <DevSyncControls key={simKey} onResetSimulation={onResetSimulation} />
+        </QueryClientProvider>
+    );
+}
+
+function SyncControls({
+    syncTimer,
+    invoke = invokeOrThrow,
+    isDevSimulated = false,
+    onResetSimulation,
+}: {
+    syncTimer: ReturnType<typeof useSyncTimer>;
+    invoke?: SyncInvoker;
+    isDevSimulated?: boolean;
+    onResetSimulation?: () => void;
+}) {
     const isDemo = import.meta.env.VITE_DEMO === "true";
+    const syncApi = useMemo(() => createSyncApi(invoke), [invoke]);
     const queryClient = useQueryClient();
     const {showToast} = useToast();
     const {countdownSeconds, isSyncing, isWaitingForServer, setIsSyncing, setCountdownSeconds} = syncTimer;
@@ -58,13 +121,13 @@ function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>})
     const [selectedRole, setRole] = useState<DeviceRole>();
     const {data: savedRole} = useQuery({
         queryKey: ["sync", "role"],
-        queryFn: () => invokeOrThrow<DeviceRole>("sync_device_role"),
+        queryFn: syncApi.getSyncDeviceRole,
         enabled: !isDemo,
     });
     const role = selectedRole ?? savedRole ?? "logger";
     const syncLevelQuery = useQuery({
         queryKey: ["sync", "level"],
-        queryFn: getSyncLevel,
+        queryFn: syncApi.getSyncLevel,
     });
     const syncLevel = syncLevelQuery.data ?? "standard";
     const [deviceNameInput, setDeviceNameInput] = useState("");
@@ -75,13 +138,13 @@ function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>})
 
     const serverIpQuery = useQuery({
         queryKey: ["sync", "serverIp"],
-        queryFn: getServerIp,
+        queryFn: syncApi.getServerIp,
     });
 
     const checkMutation = useMutation({
         mutationFn: async (address: string) => {
             // The demo keeps its own simulated connection checks.
-            await persistServerIp(isDemo ? await checkSyncServer(address) : address);
+            await syncApi.setServerIp(isDemo ? await syncApi.checkSyncServer(address) : address);
         },
         onSuccess: async () => {
             await Promise.all([
@@ -99,18 +162,18 @@ function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>})
 
     const devicesQuery = useQuery({
         queryKey: ["sync", "devices"],
-        queryFn: getDevices,
+        queryFn: syncApi.getDevices,
         enabled: !!serverIpQuery.data,
     });
 
     const defaultDeviceNameQuery = useQuery({
         queryKey: ["sync", "defaultDeviceName"],
-        queryFn: getLocalDeviceName,
+        queryFn: syncApi.getLocalDeviceName,
         enabled: !!serverIpQuery.data,
     });
 
     const initialUploadMutation = useMutation({
-        mutationFn: reuploadAllLogs,
+        mutationFn: syncApi.reuploadAllLogs,
         onSuccess: async (count) => {
             await queryClient.invalidateQueries({queryKey: ["sync", "devices"]});
             showToast(`Uploaded ${count} logs`, "success");
@@ -122,7 +185,7 @@ function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>})
     });
 
     const syncNowMutation = useMutation({
-        mutationFn: syncNow,
+        mutationFn: syncApi.syncNow,
         onSuccess: async () => {
             await queryClient.invalidateQueries({queryKey: ["sync", "devices"]});
             showToast("Synced", "success");
@@ -135,7 +198,7 @@ function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>})
     });
 
     const syncLevelMutation = useMutation({
-        mutationFn: setSyncLevel,
+        mutationFn: syncApi.setSyncLevel,
         onSuccess: async (savedLevel) => {
             queryClient.setQueryData(["sync", "level"], savedLevel);
             await queryClient.invalidateQueries({queryKey: ["sync", "level"]});
@@ -151,7 +214,7 @@ function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>})
 
     const registerMutation = useMutation({
         mutationFn: async (name: string) => {
-            await registerDevice(name, role);
+            await syncApi.registerDevice(name, role);
         },
         onSuccess: async () => {
             await queryClient.invalidateQueries({queryKey: ["sync", "devices"]});
@@ -167,7 +230,7 @@ function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>})
     });
 
     const activationMutation = useMutation({
-        mutationFn: checkDeviceActivation,
+        mutationFn: syncApi.checkDeviceActivation,
         onSuccess: async (active) => {
             await queryClient.invalidateQueries({queryKey: ["sync", "devices"]});
             showToast(active ? "Device approved" : "Still waiting for admin approval", active ? "success" : "info");
@@ -180,8 +243,8 @@ function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>})
 
     const subscribeMutation = useMutation({
         mutationFn: async ({uuid, deviceName}: {uuid: string; deviceName: string}) => {
-            await setIsTracking(true, uuid);
-            const count = await fetchDeviceLogs(uuid);
+            await syncApi.setIsTracking(true, uuid);
+            const count = await syncApi.fetchDeviceLogs(uuid);
             return {count, deviceName};
         },
         onMutate: ({uuid}) => {
@@ -206,7 +269,7 @@ function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>})
 
     const unsubscribeMutation = useMutation({
         mutationFn: async ({uuid}: {uuid: string}) => {
-            await unsubscribeDevice(uuid);
+            await syncApi.unsubscribeDevice(uuid);
         },
         onMutate: ({uuid}) => {
             setPendingDeviceUuids((prev) => new Set(prev).add(uuid));
@@ -230,7 +293,7 @@ function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>})
     });
     const serverIp = serverIpQuery.data ?? null;
     const showServerConfig = !!serverIp && !isChangingServer;
-    const managedStatus = useManagedServerStatus(!isDemo);
+    const managedStatus = useManagedServerStatus(!isDemo, invoke);
     const canHost = !managedStatus.isError && (managedStatus.data?.supported ?? true);
     const [setupChoice, setSetupChoice] = useState<"connect" | "host" | null>(null);
     // A new device answers one question first: connect to an existing server, or host one here.
@@ -281,10 +344,10 @@ function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>})
 
     useEffect(() => {
         if (devicesQuery.isLoading || !isRegistered || isPreparingSync) return;
-        void getSyncCountdown().then((seconds) => {
+        void syncApi.getSyncCountdown().then((seconds) => {
             if (seconds !== null) setCountdownSeconds(seconds);
         });
-    }, [devicesQuery.isLoading, isRegistered, isPreparingSync, setCountdownSeconds]);
+    }, [devicesQuery.isLoading, isRegistered, isPreparingSync, setCountdownSeconds, syncApi]);
 
     useEffect(() => {
         if (devicesQuery.isLoading) return;
@@ -357,6 +420,22 @@ function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>})
             <div className="max-w-3xl mx-auto space-y-5">
                 <h1 className="text-2xl font-bold">Sync</h1>
                 {isDemo && <p className="text-sm text-amber-200 bg-amber-900/20 border border-amber-800 rounded-lg p-4">Simulated sync: these devices and their activity are fictional. Try subscriptions and Sync Now. Changes last until you reload; no server is contacted.</p>}
+                {isDevSimulated && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-amber-200 bg-amber-900/20 border border-amber-800 rounded-lg p-4">
+                        <p>
+                            Backend sync is disabled in dev mode. This screen is a local UI simulation — no server is contacted and your dev database is untouched.
+                        </p>
+                        {onResetSimulation && (
+                            <button
+                                type="button"
+                                onClick={onResetSimulation}
+                                className="px-3 py-1.5 rounded bg-amber-800/60 hover:bg-amber-700/70 text-amber-100 text-xs font-medium shrink-0"
+                            >
+                                Reset simulation
+                            </button>
+                        )}
+                    </div>
+                )}
 
                 {choosingSetup && setupStep === null && (
                     <section className="bg-gray-900 rounded-lg border border-gray-800 p-5 space-y-4">
@@ -379,6 +458,7 @@ function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>})
                 {!isDemo && (!choosingSetup || setupStep === "host") && <ManagedServer
                     hasServerConnection={!!serverIp}
                     setupMode={choosingSetup}
+                    invoke={invoke}
                     onCancelSetup={() => setSetupChoice(null)}
                     onConnect={(address) => {
                         setServerError(null);

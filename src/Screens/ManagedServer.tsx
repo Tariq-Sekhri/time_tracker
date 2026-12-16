@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from "react";
 import {openUrl} from "@tauri-apps/plugin-opener";
 import {useMutation, useQuery, useQueryClient} from "@tanstack/react-query";
+import type {SyncInvoker} from "../api/sync.ts";
 import {invokeOrThrow} from "../utils.ts";
 import {toErrorString} from "../types/common.ts";
 
@@ -30,10 +31,10 @@ const input = "w-full rounded border border-gray-700 bg-gray-900 px-3 py-2 text-
 const statusKey = ["sync", "managedServer"];
 const devicesKey = ["sync", "managedDevices"];
 
-export function useManagedServerStatus(enabled = true) {
+export function useManagedServerStatus(enabled = true, invoke: SyncInvoker = invokeOrThrow) {
     return useQuery({
         queryKey: statusKey,
-        queryFn: () => invokeOrThrow<ServerStatus>("managed_server_status"),
+        queryFn: () => invoke<ServerStatus>("managed_server_status"),
         refetchInterval: 5000,
         enabled,
     });
@@ -48,12 +49,13 @@ export function TailscaleHint() {
     </p>;
 }
 
-export function ManagedServer({hasServerConnection, onConnect, setupMode = false, onCancelSetup}: {
+export function ManagedServer({hasServerConnection, onConnect, setupMode = false, onCancelSetup, invoke = invokeOrThrow}: {
     hasServerConnection: boolean;
     onConnect: (address: string) => void;
     /** Open straight into setup, as the answer to "host one on this computer". */
     setupMode?: boolean;
     onCancelSetup?: () => void;
+    invoke?: SyncInvoker;
 }) {
     const queryClient = useQueryClient();
     const [editing, setEditing] = useState(false);
@@ -61,7 +63,7 @@ export function ManagedServer({hasServerConnection, onConnect, setupMode = false
     const [address, setAddress] = useState("");
     const [port, setPort] = useState("8765");
     const [feedback, setFeedback] = useState<string>();
-    const status = useManagedServerStatus();
+    const status = useManagedServerStatus(true, invoke);
     const server = status.data;
     const openedSetup = useRef(false);
     useEffect(() => {
@@ -73,14 +75,14 @@ export function ManagedServer({hasServerConnection, onConnect, setupMode = false
     }, [setupMode, server]);
     const devices = useQuery({
         queryKey: devicesKey,
-        queryFn: () => invokeOrThrow<ServerDevice[]>("managed_server_devices"),
+        queryFn: () => invoke<ServerDevice[]>("managed_server_devices"),
         enabled: showAdmin && server?.running === true,
         refetchInterval: 5000,
     });
     const manage = useMutation({
         mutationFn: async ({command, args}: {command: string; args?: Record<string, unknown>}) => {
             setFeedback(undefined);
-            return invokeOrThrow<ServerStatus>(command, args);
+            return invoke<ServerStatus>(command, args);
         },
         onSuccess: (updated) => {
             queryClient.setQueryData(statusKey, updated);
@@ -92,7 +94,7 @@ export function ManagedServer({hasServerConnection, onConnect, setupMode = false
     const admin = useMutation({
         mutationFn: async ({command, args}: {command: string; args?: Record<string, unknown>}) => {
             setFeedback(undefined);
-            return invokeOrThrow<string | null>(command, args);
+            return invoke<string | null>(command, args);
         },
         onSuccess: (path, {command}) => {
             if (path) setFeedback(`Backup saved to ${path}`);
