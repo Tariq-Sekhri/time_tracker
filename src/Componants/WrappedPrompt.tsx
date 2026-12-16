@@ -1,16 +1,11 @@
 import {lazy, Suspense, useEffect, useState} from "react";
 import {createPortal} from "react-dom";
 
-// Demo only: invites the visitor to open the 2026 Wrapped recap until they have opened it once.
-export const WRAPPED_OPENED_KEY = "time-tracker:wrapped-2026-opened";
+// Demo only: invites the visitor to open the 2026 Wrapped recap. Nothing is stored, so every reload is a first visit.
 const WrappedView = lazy(() => import("./Wrapped/WrappedView.tsx"));
 
-function opened(): boolean {
-    try { return localStorage.getItem(WRAPPED_OPENED_KEY) === "1"; } catch { return true; }
-}
-
 export default function WrappedPrompt() {
-    const [prompt, setPrompt] = useState(() => import.meta.env.VITE_DEMO === "true" && !opened());
+    const [prompt, setPrompt] = useState(() => import.meta.env.VITE_DEMO === "true");
     const [data, setData] = useState<unknown>(null);
     const [loading, setLoading] = useState(false);
 
@@ -23,7 +18,6 @@ export default function WrappedPrompt() {
     }, [loading]);
 
     const openWrapped = () => {
-        try { localStorage.setItem(WRAPPED_OPENED_KEY, "1"); } catch { /* It still opens. */ }
         setPrompt(false);
         setLoading(true);
     };
