@@ -45,6 +45,7 @@ pub struct Status {
     address: Option<String>,
     local_address: Option<String>,
     suggested_ip: Option<Ipv4Addr>,
+    tailscale_ip: Option<Ipv4Addr>,
     bind_ip: Option<Ipv4Addr>,
     port: u16,
 }
@@ -79,15 +80,28 @@ fn signature_path(executable: &Path) -> PathBuf {
     path.into()
 }
 
-fn suggested_ip() -> Option<Ipv4Addr> {
+/// The local address the system would use to reach `target`. Nothing is sent.
+fn route_source(target: SocketAddrV4) -> Option<Ipv4Addr> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-    socket
-        .connect(SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251), 5353))
-        .ok()?;
+    socket.connect(target).ok()?;
     match socket.local_addr().ok()?.ip() {
-        std::net::IpAddr::V4(ip) if ip.is_private() => Some(ip),
+        std::net::IpAddr::V4(ip) => Some(ip),
         _ => None,
     }
+}
+
+fn suggested_ip() -> Option<Ipv4Addr> {
+    route_source(SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251), 5353)).filter(Ipv4Addr::is_private)
+}
+
+/// This computer's Tailscale address, when Tailscale is running (it routes 100.100.100.100).
+fn tailscale_ip() -> Option<Ipv4Addr> {
+    route_source(SocketAddrV4::new(Ipv4Addr::new(100, 100, 100, 100), 53)).filter(is_tailnet)
+}
+
+fn is_tailnet(ip: &Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 100 && (64..128).contains(&b)
 }
 
 fn configuration() -> Result<Option<Config>> {
@@ -233,6 +247,7 @@ async fn state() -> Result<Status> {
             .map(|config| format!("http://{}:{port}", config.address)),
         local_address: installed.then(|| format!("http://127.0.0.1:{port}")),
         suggested_ip: suggested_ip(),
+        tailscale_ip: tailscale_ip(),
         bind_ip: config.map(|config| config.address),
         port,
     })

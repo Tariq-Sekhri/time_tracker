@@ -20,7 +20,7 @@ import {
     type DeviceRole,
     type SyncLevel,
 } from "../api/sync.ts";
-import {ManagedServer} from "./ManagedServer.tsx";
+import {ManagedServer, TailscaleHint, useManagedServerStatus} from "./ManagedServer.tsx";
 import {useToast} from "../Componants/Toast.tsx";
 import {toErrorString} from "../types/common.ts";
 import type {useSyncTimer} from "../hooks/useSyncTimer.ts";
@@ -230,6 +230,12 @@ function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>})
     });
     const serverIp = serverIpQuery.data ?? null;
     const showServerConfig = !!serverIp && !isChangingServer;
+    const managedStatus = useManagedServerStatus(!isDemo);
+    const canHost = !managedStatus.isError && (managedStatus.data?.supported ?? true);
+    const [setupChoice, setSetupChoice] = useState<"connect" | "host" | null>(null);
+    // A new device answers one question first: connect to an existing server, or host one here.
+    const choosingSetup = !isDemo && !serverIp && !isChangingServer && managedStatus.data?.installed !== true;
+    const setupStep = choosingSetup ? (canHost ? setupChoice : "connect") : null;
     const isChecking = checkMutation.isPending;
 
     const localDevice = useMemo(() => {
@@ -352,15 +358,37 @@ function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>})
                 <h1 className="text-2xl font-bold">Sync</h1>
                 {isDemo && <p className="text-sm text-amber-200 bg-amber-900/20 border border-amber-800 rounded-lg p-4">Simulated sync: these devices and their activity are fictional. Try subscriptions and Sync Now. Changes last until you reload; no server is contacted.</p>}
 
-                {!isDemo && <ManagedServer hasServerConnection={!!serverIp} onConnect={(address) => {
-                    setServerError(null);
-                    setIpInput(address);
-                    setIsChangingServer(true);
-                }} />}
-                {!showServerConfig ? (
+                {choosingSetup && setupStep === null && (
+                    <section className="bg-gray-900 rounded-lg border border-gray-800 p-5 space-y-4">
+                        <h2 className="text-lg font-semibold">Do you already have a sync server?</h2>
+                        <div className="grid gap-3 sm:grid-cols-2">
+                            <button type="button" onClick={() => setSetupChoice("connect")}
+                                className="rounded-lg border border-gray-700 bg-gray-800 p-4 text-left hover:border-blue-500 hover:bg-gray-800/70">
+                                <div className="font-medium">Yes, connect to it</div>
+                                <div className="mt-1 text-sm text-gray-400">Enter the address shown on the computer running it.</div>
+                            </button>
+                            <button type="button" onClick={() => setSetupChoice("host")}
+                                className="rounded-lg border border-gray-700 bg-gray-800 p-4 text-left hover:border-blue-500 hover:bg-gray-800/70">
+                                <div className="font-medium">No, host one on this computer</div>
+                                <div className="mt-1 text-sm text-gray-400">Download the sync server here. Your other devices sync with this computer.</div>
+                            </button>
+                        </div>
+                        <TailscaleHint />
+                    </section>
+                )}
+                {!isDemo && (!choosingSetup || setupStep === "host") && <ManagedServer
+                    hasServerConnection={!!serverIp}
+                    setupMode={choosingSetup}
+                    onCancelSetup={() => setSetupChoice(null)}
+                    onConnect={(address) => {
+                        setServerError(null);
+                        setIpInput(address);
+                        setIsChangingServer(true);
+                    }} />}
+                {choosingSetup && setupStep !== "connect" ? null : !showServerConfig ? (
                     <section className="bg-gray-900 rounded-lg border border-gray-800 p-5 space-y-4">
                         <div>
-                            <h2 className="text-lg font-semibold">Connect to server</h2>
+                            <h2 className="text-lg font-semibold">{choosingSetup ? "Connect to your sync server" : "Connect to server"}</h2>
                             <p className="text-sm text-gray-400 mt-1">
                                 {isDemo ? "The demo server address is fixed. You can try the form, then cancel to return." : "Enter the address shown on the computer hosting your sync server."}
                             </p>
@@ -382,6 +410,7 @@ function SyncControls({syncTimer}: {syncTimer: ReturnType<typeof useSyncTimer>})
                                 {isChecking ? "Checking..." : "Connect"}
                             </button>
                             {serverIp && <button type="button" onClick={() => {setIsChangingServer(false); setServerError(null); setIpInput("");}} className="px-4 py-2 rounded bg-gray-700 hover:bg-gray-600">Cancel</button>}
+                            {choosingSetup && canHost && <button type="button" onClick={() => {setSetupChoice(null); setServerError(null);}} className="px-4 py-2 rounded bg-gray-700 hover:bg-gray-600">Back</button>}
                         </div>
                     </section>
                 ) : (

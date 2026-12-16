@@ -1,4 +1,5 @@
-import {useState} from "react";
+import {useEffect, useRef, useState} from "react";
+import {openUrl} from "@tauri-apps/plugin-opener";
 import {useMutation, useQuery, useQueryClient} from "@tanstack/react-query";
 import {invokeOrThrow} from "../utils.ts";
 import {toErrorString} from "../types/common.ts";
@@ -11,6 +12,7 @@ type ServerStatus = {
     address: string | null;
     local_address: string | null;
     suggested_ip: string | null;
+    tailscale_ip: string | null;
     bind_ip: string | null;
     port: number;
 };
@@ -28,9 +30,30 @@ const input = "w-full rounded border border-gray-700 bg-gray-900 px-3 py-2 text-
 const statusKey = ["sync", "managedServer"];
 const devicesKey = ["sync", "managedDevices"];
 
-export function ManagedServer({hasServerConnection, onConnect}: {
+export function useManagedServerStatus(enabled = true) {
+    return useQuery({
+        queryKey: statusKey,
+        queryFn: () => invokeOrThrow<ServerStatus>("managed_server_status"),
+        refetchInterval: 5000,
+        enabled,
+    });
+}
+
+export function TailscaleHint() {
+    return <p className="text-sm text-gray-400">
+        Devices on the same network sync directly. To sync from anywhere, install{" "}
+        <button type="button" className="text-blue-300 underline hover:text-blue-200"
+            onClick={() => void openUrl("https://tailscale.com/download")}>Tailscale</button>{" "}
+        on each device.
+    </p>;
+}
+
+export function ManagedServer({hasServerConnection, onConnect, setupMode = false, onCancelSetup}: {
     hasServerConnection: boolean;
     onConnect: (address: string) => void;
+    /** Open straight into setup, as the answer to "host one on this computer". */
+    setupMode?: boolean;
+    onCancelSetup?: () => void;
 }) {
     const queryClient = useQueryClient();
     const [editing, setEditing] = useState(false);
@@ -38,12 +61,16 @@ export function ManagedServer({hasServerConnection, onConnect}: {
     const [address, setAddress] = useState("");
     const [port, setPort] = useState("8765");
     const [feedback, setFeedback] = useState<string>();
-    const status = useQuery({
-        queryKey: statusKey,
-        queryFn: () => invokeOrThrow<ServerStatus>("managed_server_status"),
-        refetchInterval: 5000,
-    });
+    const status = useManagedServerStatus();
     const server = status.data;
+    const openedSetup = useRef(false);
+    useEffect(() => {
+        if (!setupMode || openedSetup.current || !server || server.installed) return;
+        openedSetup.current = true;
+        setAddress(server.tailscale_ip ?? server.suggested_ip ?? "127.0.0.1");
+        setPort(String(server.port));
+        setEditing(true);
+    }, [setupMode, server]);
     const devices = useQuery({
         queryKey: devicesKey,
         queryFn: () => invokeOrThrow<ServerDevice[]>("managed_server_devices"),
@@ -82,7 +109,7 @@ export function ManagedServer({hasServerConnection, onConnect}: {
     const error = manage.error ?? admin.error;
     const editAddress = () => {
         manage.reset();
-        setAddress(server.bind_ip ?? server.suggested_ip ?? "127.0.0.1");
+        setAddress(server.bind_ip ?? server.tailscale_ip ?? server.suggested_ip ?? "127.0.0.1");
         setPort(String(server.port));
         setEditing(true);
     };
@@ -90,12 +117,12 @@ export function ManagedServer({hasServerConnection, onConnect}: {
     return <section className="space-y-4 rounded-lg border border-gray-800 bg-gray-900 p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-                <h2 className="text-lg font-semibold">{server.installed ? "Sync server on this computer" : "Host a sync server"}</h2>
+                <h2 className="text-lg font-semibold">{server.installed ? "Sync server on this computer" : "Host a sync server on this computer"}</h2>
                 {server.installed && <p className={server.running ? "text-sm text-emerald-300" : "text-sm text-gray-400"}>
                     {server.running ? "Running" : "Stopped"}
                 </p>}
             </div>
-            {!editing && (server.installed
+            {!editing && !setupMode && (server.installed
                 ? <button className={button} onClick={() => setShowAdmin(!showAdmin)} aria-expanded={showAdmin}>Manage server</button>
                 : <button className={primary} onClick={editAddress}>Set up a sync server</button>)}
         </div>
@@ -104,17 +131,27 @@ export function ManagedServer({hasServerConnection, onConnect}: {
             manage.mutate({command: "managed_server_setup", args: {address, port: Number(port)}});
         }}>
             <div className="grid gap-3 sm:grid-cols-[1fr_8rem]">
-                <label className="space-y-1 text-sm"><span>This computer’s IP address</span>
+                <label className="space-y-1 text-sm"><span>Address other devices will use</span>
                     <input className={input} value={address} onChange={event => setAddress(event.target.value.trim())} required />
                 </label>
                 <label className="space-y-1 text-sm"><span>Port</span>
                     <input className={input} type="number" min={1} max={65535} value={port} onChange={event => setPort(event.target.value)} required />
                 </label>
             </div>
-            <p className="text-sm text-gray-400">Use this computer’s Wi-Fi or Ethernet address to connect other devices on your network.</p>
+            {(server.tailscale_ip || server.suggested_ip) && <div className="flex flex-wrap gap-2 text-sm">
+                {server.tailscale_ip && <button type="button" className={address === server.tailscale_ip ? primary : button}
+                    onClick={() => setAddress(server.tailscale_ip!)}>Tailscale · {server.tailscale_ip}</button>}
+                {server.suggested_ip && <button type="button" className={address === server.suggested_ip ? primary : button}
+                    onClick={() => setAddress(server.suggested_ip!)}>Local network · {server.suggested_ip}</button>}
+            </div>}
+            <TailscaleHint />
             <div className="flex flex-wrap gap-2">
                 <button className={primary} disabled={busy}>{manage.isPending ? "Preparing server…" : server.installed ? "Save and start" : "Download and start"}</button>
-                <button type="button" className={button} disabled={busy} onClick={() => {manage.reset(); setEditing(false);}}>Cancel</button>
+                <button type="button" className={button} disabled={busy} onClick={() => {
+                    manage.reset();
+                    setEditing(false);
+                    if (!server.installed) onCancelSetup?.();
+                }}>{setupMode && !server.installed ? "Back" : "Cancel"}</button>
             </div>
         </form>}
         {server.installed && showAdmin && !editing && <div className="space-y-4">
