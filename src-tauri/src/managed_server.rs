@@ -210,7 +210,7 @@ fn local_http() -> &'static reqwest::Client {
     })
 }
 
-async fn call(
+async fn call_raw(
     config: &Config,
     method: Method,
     path: &str,
@@ -227,7 +227,39 @@ async fn call(
     if let Some(body) = body {
         request = request.json(&body);
     }
-    Ok(request.send().await?.error_for_status()?)
+    Ok(request.send().await?)
+}
+
+async fn call(
+    config: &Config,
+    method: Method,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> Result<Response> {
+    Ok(call_raw(config, method, path, body).await?.error_for_status()?)
+}
+
+async fn call_admin(
+    config: &Config,
+    method: Method,
+    path: &str,
+    body: Option<serde_json::Value>,
+    outdated_on_not_found: bool,
+) -> Result<Response> {
+    let response = call_raw(config, method, path, body).await?;
+    let status = response.status();
+    if status == reqwest::StatusCode::METHOD_NOT_ALLOWED
+        || (outdated_on_not_found && status == reqwest::StatusCode::NOT_FOUND)
+    {
+        anyhow::bail!("Update the local sync server to use this admin feature");
+    }
+    if status == reqwest::StatusCode::BAD_REQUEST {
+        anyhow::bail!("Invalid value provided");
+    }
+    if status == reqwest::StatusCode::NOT_FOUND {
+        anyhow::bail!("The selected item no longer exists on the server");
+    }
+    Ok(response.error_for_status()?)
 }
 
 async fn running(config: &Config) -> bool {
@@ -450,6 +482,51 @@ pub struct ManagedDevice {
     name: String,
     is_active: bool,
     role: String,
+    #[serde(default)]
+    last_sync_id: i64,
+    #[serde(default)]
+    last_log_received_at: Option<i64>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct ManagedLog {
+    id: i64,
+    device_uuid: String,
+    app: String,
+    timestamp: i64,
+    duration: i64,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct ManagedPerfRow {
+    device_uuid: String,
+    device_name: Option<String>,
+    name: String,
+    at_ms: i64,
+    total_ms: f64,
+    status: Option<String>,
+    app_version: Option<String>,
+    stages: String,
+    notes: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct ManagedPerfSummary {
+    name: String,
+    device_name: String,
+    count: usize,
+    failed: usize,
+    p50_ms: f64,
+    p95_ms: f64,
+    max_ms: f64,
+    last_at_ms: i64,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct ManagedPerfReport {
+    summary: Vec<ManagedPerfSummary>,
+    slowest: Vec<ManagedPerfRow>,
+    recent: Vec<ManagedPerfRow>,
 }
 
 #[tauri::command]
@@ -472,6 +549,127 @@ pub async fn managed_server_approve(uuid: uuid::Uuid, active: bool) -> Result<()
     )
     .await?;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn managed_server_update_device(
+    uuid: uuid::Uuid,
+    name: String,
+    last_sync_id: i64,
+) -> Result<(), Error> {
+    ensure_enabled()?;
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err(anyhow!("Device name cannot be empty").into());
+    }
+    let config = configuration()?.context("Set up a sync server first")?;
+    call_admin(
+        &config,
+        Method::POST,
+        &format!("devices/{uuid}/update"),
+        Some(serde_json::json!({ "name": name, "last_sync_id": last_sync_id })),
+        true,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn managed_server_delete_device(uuid: uuid::Uuid) -> Result<(), Error> {
+    ensure_enabled()?;
+    let config = configuration()?.context("Set up a sync server first")?;
+    call_admin(&config, Method::DELETE, &format!("devices/{uuid}"), None, false).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn managed_server_logs(
+    device_uuid: Option<uuid::Uuid>,
+    limit: Option<i64>,
+) -> Result<Vec<ManagedLog>, Error> {
+    ensure_enabled()?;
+    let config = configuration()?.context("Set up a sync server first")?;
+    let mut params = Vec::new();
+    if let Some(uuid) = device_uuid {
+        params.push(format!("device_uuid={uuid}"));
+    }
+    if let Some(limit) = limit {
+        params.push(format!("limit={limit}"));
+    }
+    let path = if params.is_empty() {
+        "logs".to_string()
+    } else {
+        format!("logs?{}", params.join("&"))
+    };
+    let response = call_admin(&config, Method::GET, &path, None, true).await?;
+    Ok(response.json().await?)
+}
+
+#[tauri::command]
+pub async fn managed_server_update_log(
+    device_uuid: uuid::Uuid,
+    id: i64,
+    app: String,
+    timestamp: i64,
+    duration: i64,
+) -> Result<(), Error> {
+    ensure_enabled()?;
+    let app = app.trim().to_string();
+    if app.is_empty() || duration < 0 {
+        return Err(anyhow!("Enter an app name and a non-negative duration").into());
+    }
+    let config = configuration()?.context("Set up a sync server first")?;
+    call_admin(
+        &config,
+        Method::POST,
+        &format!("logs/{device_uuid}/{id}"),
+        Some(serde_json::json!({ "app": app, "timestamp": timestamp, "duration": duration })),
+        false,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn managed_server_delete_log(device_uuid: uuid::Uuid, id: i64) -> Result<(), Error> {
+    ensure_enabled()?;
+    let config = configuration()?.context("Set up a sync server first")?;
+    call_admin(
+        &config,
+        Method::DELETE,
+        &format!("logs/{device_uuid}/{id}"),
+        None,
+        false,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn managed_server_perf(
+    hours: Option<i64>,
+    name: Option<String>,
+    device_uuid: Option<uuid::Uuid>,
+) -> Result<ManagedPerfReport, Error> {
+    ensure_enabled()?;
+    let config = configuration()?.context("Set up a sync server first")?;
+    let mut params = Vec::new();
+    if let Some(hours) = hours {
+        params.push(format!("hours={hours}"));
+    }
+    if let Some(name) = name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        params.push(format!("name={}", urlencoding::encode(name)));
+    }
+    if let Some(uuid) = device_uuid {
+        params.push(format!("device_uuid={uuid}"));
+    }
+    let path = if params.is_empty() {
+        "perf".to_string()
+    } else {
+        format!("perf?{}", params.join("&"))
+    };
+    let response = call_admin(&config, Method::GET, &path, None, true).await?;
+    Ok(response.json().await?)
 }
 
 #[tauri::command]

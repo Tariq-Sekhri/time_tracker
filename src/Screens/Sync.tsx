@@ -352,6 +352,19 @@ function SyncControls({
     const showServerConfig = !!serverIp && !isChangingServer;
     const managedStatus = useManagedServerStatus(!isDemo, invoke);
     const tailscaleDetected = managedStatus.data ? !!managedStatus.data.tailscale_ip : undefined;
+    const isHostingLocal = !isDemo && managedStatus.data?.installed === true;
+    const isConnectedToLocalServer = useMemo(() => {
+        const managed = managedStatus.data;
+        if (!isHostingLocal || !serverIp || !managed) return false;
+        const normalizeUrl = (value: string) => value.trim().replace(/\/+$/, "");
+        const normalized = normalizeUrl(serverIp);
+        const candidates = [
+            managed.local_address,
+            managed.suggested_ip ? `http://${managed.suggested_ip}:${managed.port}` : null,
+            managed.tailscale_ip ? `http://${managed.tailscale_ip}:${managed.port}` : null,
+        ].filter((item): item is string => !!item);
+        return candidates.some(candidate => normalizeUrl(candidate) === normalized);
+    }, [isHostingLocal, serverIp, managedStatus.data]);
     const canHost = !managedStatus.isError && (managedStatus.data?.supported ?? true);
     const [setupChoice, setSetupChoice] = useState<"connect" | "host" | null>(null);
     // A new device answers one question first: connect to an existing server, or host one here.
@@ -476,7 +489,14 @@ function SyncControls({
     return (
         <div className="p-6 text-white h-full overflow-y-auto nice-scrollbar">
             <div className="max-w-3xl mx-auto space-y-5">
-                <h1 className="text-2xl font-bold">Sync</h1>
+                <div className="flex flex-wrap items-center gap-3">
+                    <h1 className="text-2xl font-bold">Sync</h1>
+                    {isHostingLocal && (
+                        <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-900/50 text-emerald-300">
+                            Hosting locally
+                        </span>
+                    )}
+                </div>
                 {isDemo && <p className="text-sm text-amber-200 bg-amber-900/20 border border-amber-800 rounded-lg p-4">Simulated sync: these devices and their activity are fictional. Try subscriptions and Sync Now. Changes last until you reload; no server is contacted.</p>}
                 {isDevSimulated && (
                     <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-amber-200 bg-amber-900/20 border border-amber-800 rounded-lg p-4">
@@ -538,12 +558,45 @@ function SyncControls({
                     setupMode={choosingSetup}
                     invoke={invoke}
                     onCancelSetup={() => setSetupChoice(null)}
-                    onConnect={(address) => {
-                        setServerError(null);
-                        setIpInput(address);
-                        setIsChangingServer(true);
-                    }} />}
-                {choosingSetup && setupStep !== "connect" ? null : !showServerConfig ? (
+                    onDevicesChanged={() => void queryClient.invalidateQueries({queryKey: ["sync", "devices"]})} />}
+                {choosingSetup && setupStep !== "connect" ? null : isHostingLocal && !serverIp && !isChangingServer ? (
+                    <section className="bg-gray-900 rounded-lg border border-gray-800 p-5 space-y-4">
+                        <div>
+                            <h2 className="text-lg font-semibold">Sync this computer with your local server</h2>
+                            <p className="text-sm text-gray-400 mt-1">
+                                Your sync server is running on this computer. Connect this computer so its activity syncs with your other devices.
+                            </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const localAddress = managedStatus.data?.local_address;
+                                    if (!localAddress) return;
+                                    setServerError(null);
+                                    checkMutation.mutate(localAddress);
+                                }}
+                                disabled={!managedStatus.data?.running || !managedStatus.data?.local_address || isChecking}
+                                className="px-4 py-2 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-sm font-medium text-white"
+                            >
+                                {isChecking ? "Connecting..." : "Connect this computer"}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setServerError(null);
+                                    setIsChangingServer(true);
+                                }}
+                                className="px-4 py-2 rounded bg-gray-700 hover:bg-gray-600 text-sm text-white"
+                            >
+                                Connect to a different server instead
+                            </button>
+                        </div>
+                        {!managedStatus.data?.running && (
+                            <p className="text-xs text-gray-400">Start your sync server above to connect.</p>
+                        )}
+                    </section>
+                ) : !showServerConfig ? (
                     <section className="bg-gray-900 rounded-lg border border-gray-800 p-5 space-y-4">
                         <div>
                             <h2 className="text-lg font-semibold">{choosingSetup ? "Connect to your sync server" : "Connect to server"}</h2>
@@ -567,7 +620,7 @@ function SyncControls({
                             >
                                 {isChecking ? "Checking..." : "Connect"}
                             </button>
-                            {serverIp && <button type="button" onClick={() => {setIsChangingServer(false); setServerError(null); setIpInput("");}} className="px-4 py-2 rounded bg-gray-700 hover:bg-gray-600">Cancel</button>}
+                            {(serverIp || isHostingLocal) && <button type="button" onClick={() => {setIsChangingServer(false); setServerError(null); setIpInput("");}} className="px-4 py-2 rounded bg-gray-700 hover:bg-gray-600">Cancel</button>}
                             {choosingSetup && canHost && <button type="button" onClick={() => {setSetupChoice(null); setServerError(null);}} className="px-4 py-2 rounded bg-gray-700 hover:bg-gray-600">Back</button>}
                         </div>
                         {!isDemo && choosingSetup && <TailscaleHint tailscaleDetected={tailscaleDetected} />}
@@ -578,7 +631,7 @@ function SyncControls({
                             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                                 <div className="min-w-0">
                                     <div className="text-xs font-medium uppercase tracking-wide text-gray-500">
-                                        Server
+                                        {isHostingLocal && isConnectedToLocalServer ? "This computer · Local server" : "Server"}
                                     </div>
                                     <div className="mt-1 font-mono text-sm truncate">{serverIp}</div>
                                 </div>
@@ -616,7 +669,7 @@ function SyncControls({
                                     onClick={changeServerClicked}
                                     className="px-3 py-1.5 rounded text-sm text-gray-300 hover:text-white hover:bg-gray-800 shrink-0 self-start sm:self-center"
                                 >
-                                    Change server
+                                    {isHostingLocal && isConnectedToLocalServer ? "Switch server" : "Change server"}
                                 </button>
                             </div>
                         </section>

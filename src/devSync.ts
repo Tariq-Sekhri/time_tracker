@@ -3,7 +3,29 @@
 import type {Device, DeviceRole, SyncLevel} from "./api/sync.ts";
 
 type Managed = {installed: boolean; running: boolean; bindIp: string | null; port: number};
-type Remote = {uuid: string; name: string; role: DeviceRole; tracking: boolean; active: boolean; inCal: boolean; inStats: boolean};
+type Remote = {
+    uuid: string;
+    name: string;
+    role: DeviceRole;
+    tracking: boolean;
+    active: boolean;
+    inCal: boolean;
+    inStats: boolean;
+    lastSyncId: number;
+    lastLogAt: number | null;
+};
+type SimulatedLog = {id: number; device_uuid: string; app: string; timestamp: number; duration: number};
+type SimulatedPerfRow = {
+    device_uuid: string;
+    device_name: string | null;
+    name: string;
+    at_ms: number;
+    total_ms: number;
+    status: string | null;
+    app_version: string | null;
+    stages: string;
+    notes: string;
+};
 
 const LOCAL_UUID = "dev-local";
 const STORE_KEY = "devSyncSimulation";
@@ -36,12 +58,16 @@ type State = {
     managed: Managed;
     tailscaleRunning: boolean;
     localIpDetected: boolean;
-    local: {name: string; role: DeviceRole; active: boolean; uploaded: boolean} | null;
+    local: {name: string; role: DeviceRole; active: boolean; uploaded: boolean; lastSyncId: number; lastLogAt: number | null} | null;
     remotes: Remote[];
+    serverLogs: SimulatedLog[];
+    serverPerf: SimulatedPerfRow[];
     level: SyncLevel;
 };
 
 function initial(): State {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const nowMs = Date.now();
     return {
         serverIp: null,
         managed: {installed: false, running: false, bindIp: null, port: 8765},
@@ -49,8 +75,59 @@ function initial(): State {
         localIpDetected: true,
         local: null,
         remotes: [
-            {uuid: "dev-laptop", name: "Laptop", role: "logger", tracking: false, active: true, inCal: true, inStats: true},
-            {uuid: "dev-phone", name: "Phone", role: "logger", tracking: false, active: false, inCal: true, inStats: true},
+            {uuid: "dev-laptop", name: "Laptop", role: "logger", tracking: false, active: true, inCal: true, inStats: true, lastSyncId: 3, lastLogAt: nowSec - 900},
+            {uuid: "dev-phone", name: "Phone", role: "logger", tracking: false, active: false, inCal: true, inStats: true, lastSyncId: 0, lastLogAt: null},
+        ],
+        serverLogs: [
+            {id: 1, device_uuid: "dev-laptop", app: "Visual Studio Code", timestamp: nowSec - 3600, duration: 1800},
+            {id: 2, device_uuid: "dev-laptop", app: "Google Chrome", timestamp: nowSec - 1800, duration: 900},
+            {id: 3, device_uuid: "dev-laptop", app: "WindowsTerminal", timestamp: nowSec - 900, duration: 420},
+        ],
+        serverPerf: [
+            {
+                device_uuid: "dev-laptop",
+                device_name: "Laptop",
+                name: "sync.upload",
+                at_ms: nowMs - 180_000,
+                total_ms: 84,
+                status: "ok",
+                app_version: "1.14.3",
+                stages: '{"pack":12,"upload":64,"commit":8}',
+                notes: '{"rows":18}',
+            },
+            {
+                device_uuid: "dev-laptop",
+                device_name: "Laptop",
+                name: "sync.download",
+                at_ms: nowMs - 120_000,
+                total_ms: 142,
+                status: "ok",
+                app_version: "1.14.3",
+                stages: '{"fetch":110,"apply":32}',
+                notes: '{"rows":24}',
+            },
+            {
+                device_uuid: "dev-laptop",
+                device_name: "Laptop",
+                name: "calendar.load_week",
+                at_ms: nowMs - 90_000,
+                total_ms: 36,
+                status: "ok",
+                app_version: "1.14.3",
+                stages: '{"query":28,"group":8}',
+                notes: '{"days":7}',
+            },
+            {
+                device_uuid: "dev-phone",
+                device_name: "Phone",
+                name: "sync.upload",
+                at_ms: nowMs - 300_000,
+                total_ms: 315,
+                status: "error",
+                app_version: "0.5.4",
+                stages: '{"pack":18,"upload":297}',
+                notes: '{"reason":"approval_pending"}',
+            },
         ],
         level: "standard",
     };
@@ -63,9 +140,28 @@ function load(): State {
         if (!saved) return base;
         const parsed = JSON.parse(saved) as Partial<State> | null;
         if (!parsed || typeof parsed !== "object") return base;
+        const remotes = Array.isArray(parsed.remotes)
+            ? parsed.remotes.map((item, idx) => ({
+                ...(base.remotes[idx] ?? {lastSyncId: 0, lastLogAt: null}),
+                ...item,
+                lastSyncId: typeof item.lastSyncId === "number" ? item.lastSyncId : (base.remotes[idx]?.lastSyncId ?? 0),
+                lastLogAt: item.lastLogAt === undefined ? (base.remotes[idx]?.lastLogAt ?? null) : item.lastLogAt,
+            }))
+            : base.remotes;
+        const local = parsed.local
+            ? {
+                lastSyncId: parsed.local.uploaded ? 1 : 0,
+                lastLogAt: null,
+                ...parsed.local,
+            }
+            : null;
         return {
             ...base,
             ...parsed,
+            local,
+            remotes,
+            serverLogs: Array.isArray(parsed.serverLogs) ? parsed.serverLogs : base.serverLogs,
+            serverPerf: Array.isArray(parsed.serverPerf) ? parsed.serverPerf : base.serverPerf,
             managed: {...base.managed, ...(parsed.managed ?? {})},
         };
     } catch {
@@ -174,6 +270,18 @@ function remote(uuid: unknown): Remote {
     return found;
 }
 
+function percentile(sorted: number[], p: number): number {
+    if (sorted.length === 0) return 0;
+    const rank = Math.round((p / 100) * (sorted.length - 1));
+    return sorted[Math.min(sorted.length - 1, rank)];
+}
+
+function resolveDeviceName(uuid: string, fallback: string | null): string | null {
+    if (uuid === LOCAL_UUID && state.local) return state.local.name;
+    const found = state.remotes.find(device => device.uuid === uuid);
+    return found?.name ?? fallback;
+}
+
 async function run(command: string, args: Record<string, any>): Promise<unknown> {
     switch (command) {
         case "get_server_ip": return state.serverIp;
@@ -206,7 +314,14 @@ async function run(command: string, args: Record<string, any>): Promise<unknown>
             }
             const name = String(args.name ?? "").trim();
             if (!name) throw new Error("Device name cannot be empty");
-            state.local = {name, role: args.role === "consumer" ? "consumer" : "logger", active: false, uploaded: false};
+            state.local = {
+                name,
+                role: args.role === "consumer" ? "consumer" : "logger",
+                active: false,
+                uploaded: false,
+                lastSyncId: 0,
+                lastLogAt: null,
+            };
             return null;
         }
         case "check_device_activation":
@@ -225,7 +340,17 @@ async function run(command: string, args: Record<string, any>): Promise<unknown>
         case "reupload_all_logs":
             await wait(600);
             if (state.local) {
+                const nowSec = Math.floor(Date.now() / 1000);
                 state.local.uploaded = true;
+                if (state.local.role !== "consumer") {
+                    state.local.lastSyncId = Math.max(1, state.local.lastSyncId);
+                    state.local.lastLogAt = nowSec;
+                    if (!state.serverLogs.some(row => row.device_uuid === LOCAL_UUID)) {
+                        state.serverLogs.unshift(
+                            {id: 1, device_uuid: LOCAL_UUID, app: "Time Tracker", timestamp: nowSec - 600, duration: 480},
+                        );
+                    }
+                }
                 nextSyncAt = Date.now() + 60_000;
             }
             return state.local?.role === "consumer" ? 0 : 1234;
@@ -281,9 +406,23 @@ async function run(command: string, args: Record<string, any>): Promise<unknown>
             state.managed.running = !!args.enabled;
             return managedStatus();
         case "managed_server_devices": {
-            const list = state.remotes.map(device => ({uuid: device.uuid, name: device.name, is_active: device.active, role: device.role}));
+            const list = state.remotes.map(device => ({
+                uuid: device.uuid,
+                name: device.name,
+                is_active: device.active,
+                role: device.role,
+                last_sync_id: device.lastSyncId,
+                last_log_received_at: device.lastLogAt,
+            }));
             if (state.local && isManagedAddress(state.serverIp)) {
-                list.unshift({uuid: LOCAL_UUID, name: state.local.name, is_active: state.local.active, role: state.local.role});
+                list.unshift({
+                    uuid: LOCAL_UUID,
+                    name: state.local.name,
+                    is_active: state.local.active,
+                    role: state.local.role,
+                    last_sync_id: state.local.lastSyncId,
+                    last_log_received_at: state.local.lastLogAt,
+                });
             }
             return list;
         }
@@ -295,6 +434,111 @@ async function run(command: string, args: Record<string, any>): Promise<unknown>
                 remote(args.uuid).active = !!args.active;
             }
             return null;
+        case "managed_server_update_device": {
+            const name = String(args.name ?? "").trim();
+            if (!name) throw new Error("Device name cannot be empty");
+            const lastSyncId = Number(args.lastSyncId);
+            if (!Number.isInteger(lastSyncId)) throw new Error("last_sync_id must be a number");
+            if (args.uuid === LOCAL_UUID && state.local) {
+                state.local.name = name;
+                state.local.lastSyncId = lastSyncId;
+            } else {
+                const target = remote(args.uuid);
+                target.name = name;
+                target.lastSyncId = lastSyncId;
+            }
+            return null;
+        }
+        case "managed_server_delete_device": {
+            const uuid = String(args.uuid ?? "");
+            if (uuid === LOCAL_UUID && state.local) {
+                state.local = null;
+            } else {
+                const index = state.remotes.findIndex(device => device.uuid === uuid);
+                if (index < 0) throw new Error("Unknown device.");
+                state.remotes.splice(index, 1);
+            }
+            state.serverLogs = state.serverLogs.filter(row => row.device_uuid !== uuid);
+            return null;
+        }
+        case "managed_server_logs": {
+            const deviceUuid = typeof args.deviceUuid === "string" && args.deviceUuid.trim() ? args.deviceUuid.trim() : null;
+            const limit = Math.min(2000, Math.max(1, Number(args.limit) || 200));
+            return state.serverLogs
+                .filter(row => !deviceUuid || row.device_uuid === deviceUuid)
+                .slice()
+                .sort((a, b) => b.timestamp - a.timestamp || b.id - a.id)
+                .slice(0, limit);
+        }
+        case "managed_server_update_log": {
+            const deviceUuid = String(args.deviceUuid ?? "");
+            const id = Number(args.id);
+            const app = String(args.app ?? "").trim();
+            const timestamp = Number(args.timestamp);
+            const duration = Number(args.duration);
+            if (!app || !Number.isInteger(timestamp) || !Number.isInteger(duration) || duration < 0) {
+                throw new Error("Enter an app name, integer timestamp, and non-negative duration.");
+            }
+            const entry = state.serverLogs.find(row => row.device_uuid === deviceUuid && row.id === id);
+            if (!entry) throw new Error("Log not found.");
+            entry.app = app;
+            entry.timestamp = timestamp;
+            entry.duration = duration;
+            return null;
+        }
+        case "managed_server_delete_log": {
+            const deviceUuid = String(args.deviceUuid ?? "");
+            const id = Number(args.id);
+            const before = state.serverLogs.length;
+            state.serverLogs = state.serverLogs.filter(row => !(row.device_uuid === deviceUuid && row.id === id));
+            if (state.serverLogs.length === before) throw new Error("Log not found.");
+            return null;
+        }
+        case "managed_server_perf": {
+            const hours = Math.min(24 * 365, Math.max(1, Number(args.hours) || 24));
+            const sinceMs = Date.now() - hours * 3_600_000;
+            const deviceUuid = typeof args.deviceUuid === "string" && args.deviceUuid.trim() ? args.deviceUuid.trim() : null;
+            const rawName = typeof args.name === "string" ? args.name.trim() : "";
+            const namePrefix = rawName.endsWith("*") ? rawName.slice(0, -1) : null;
+            const filtered = state.serverPerf
+                .filter(row => {
+                    if (row.at_ms < sinceMs) return false;
+                    if (deviceUuid && row.device_uuid !== deviceUuid) return false;
+                    if (namePrefix !== null) return row.name.startsWith(namePrefix);
+                    if (rawName) return row.name === rawName;
+                    return true;
+                })
+                .map(row => ({...row, device_name: resolveDeviceName(row.device_uuid, row.device_name)}));
+
+            const groups = new Map<string, {name: string; device_name: string; times: number[]; failed: number; last_at_ms: number}>();
+            for (const row of filtered) {
+                const deviceName = row.device_name ?? row.device_uuid;
+                const key = `${row.name}\u0000${deviceName}`;
+                const group = groups.get(key) ?? {name: row.name, device_name: deviceName, times: [], failed: 0, last_at_ms: 0};
+                group.times.push(row.total_ms);
+                if (row.status != null && row.status !== "ok") group.failed += 1;
+                group.last_at_ms = Math.max(group.last_at_ms, row.at_ms);
+                groups.set(key, group);
+            }
+            const summary = [...groups.values()]
+                .map(group => {
+                    const sorted = group.times.slice().sort((a, b) => a - b);
+                    return {
+                        name: group.name,
+                        device_name: group.device_name,
+                        count: sorted.length,
+                        failed: group.failed,
+                        p50_ms: percentile(sorted, 50),
+                        p95_ms: percentile(sorted, 95),
+                        max_ms: sorted[sorted.length - 1] ?? 0,
+                        last_at_ms: group.last_at_ms,
+                    };
+                })
+                .sort((a, b) => b.p95_ms - a.p95_ms);
+            const recent = filtered.slice().sort((a, b) => b.at_ms - a.at_ms).slice(0, 50);
+            const slowest = filtered.slice().sort((a, b) => b.total_ms - a.total_ms).slice(0, 50);
+            return {summary, slowest, recent};
+        }
         case "managed_server_backup": await wait(500); return "sync-server/backups/simulated-backup.db";
         case "managed_server_allow_lan": return null;
     }
