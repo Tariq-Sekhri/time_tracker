@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.14.4] - 2026-12-18
+
+- Easier sync server setup with local and remote connection addresses.
+- Manage your local sync server directly from the app, with automatic server updates.
+- Older unused server addresses are cleared automatically, and number settings stay within valid limits.
+
 ## [1.14.3] - 2026-12-14
 
 - Statistics load faster.
