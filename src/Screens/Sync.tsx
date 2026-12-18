@@ -13,9 +13,11 @@ import {toErrorString} from "../types/common.ts";
 import type {useSyncTimer} from "../hooks/useSyncTimer.ts";
 import {invokeOrThrow} from "../utils.ts";
 import {
+    getDevLocalIpDetected,
     getDevTailscaleRunning,
     invokeDevSync,
     resetDevSync,
+    setDevLocalIpDetected,
     setDevTailscaleRunning,
     subscribeDevSyncEvents,
 } from "../devSync.ts";
@@ -73,11 +75,15 @@ function useDevSyncTimer(): ReturnType<typeof useSyncTimer> {
 
 function DevSyncControls({
     devTailscaleOn,
+    devLocalIpOn,
     onToggleDevTailscale,
+    onToggleDevLocalIp,
     onResetSimulation,
 }: {
     devTailscaleOn: boolean;
+    devLocalIpOn: boolean;
     onToggleDevTailscale: () => void;
+    onToggleDevLocalIp: () => void;
     onResetSimulation: () => void;
 }) {
     const devSyncTimer = useDevSyncTimer();
@@ -87,7 +93,9 @@ function DevSyncControls({
             invoke={invokeDevSync}
             isDevSimulated
             devTailscaleOn={devTailscaleOn}
+            devLocalIpOn={devLocalIpOn}
             onToggleDevTailscale={onToggleDevTailscale}
+            onToggleDevLocalIp={onToggleDevLocalIp}
             onResetSimulation={onResetSimulation}
         />
     );
@@ -97,6 +105,7 @@ function DevSyncSandbox() {
     const [devClient] = useState(() => new QueryClient({defaultOptions: {queries: {retry: false}}}));
     const [simKey, setSimKey] = useState(0);
     const [tailscaleOn, setTailscaleOn] = useState(() => getDevTailscaleRunning());
+    const [localIpOn, setLocalIpOn] = useState(() => getDevLocalIpDetected());
 
     const onToggleDevTailscale = () => {
         const next = !tailscaleOn;
@@ -105,9 +114,17 @@ function DevSyncSandbox() {
         void devClient.invalidateQueries({queryKey: ["sync", "managedServer"]});
     };
 
+    const onToggleDevLocalIp = () => {
+        const next = !localIpOn;
+        setDevLocalIpDetected(next);
+        setLocalIpOn(next);
+        void devClient.invalidateQueries({queryKey: ["sync", "managedServer"]});
+    };
+
     const onResetSimulation = () => {
         resetDevSync();
         setTailscaleOn(true);
+        setLocalIpOn(true);
         devClient.clear();
         setSimKey((k) => k + 1);
     };
@@ -117,7 +134,9 @@ function DevSyncSandbox() {
             <DevSyncControls
                 key={simKey}
                 devTailscaleOn={tailscaleOn}
+                devLocalIpOn={localIpOn}
                 onToggleDevTailscale={onToggleDevTailscale}
+                onToggleDevLocalIp={onToggleDevLocalIp}
                 onResetSimulation={onResetSimulation}
             />
         </QueryClientProvider>
@@ -129,14 +148,18 @@ function SyncControls({
     invoke = invokeOrThrow,
     isDevSimulated = false,
     devTailscaleOn = true,
+    devLocalIpOn = true,
     onToggleDevTailscale,
+    onToggleDevLocalIp,
     onResetSimulation,
 }: {
     syncTimer: ReturnType<typeof useSyncTimer>;
     invoke?: SyncInvoker;
     isDevSimulated?: boolean;
     devTailscaleOn?: boolean;
+    devLocalIpOn?: boolean;
     onToggleDevTailscale?: () => void;
+    onToggleDevLocalIp?: () => void;
     onResetSimulation?: () => void;
 }) {
     const isDemo = import.meta.env.VITE_DEMO === "true";
@@ -328,6 +351,7 @@ function SyncControls({
     const serverIp = serverIpQuery.data ?? null;
     const showServerConfig = !!serverIp && !isChangingServer;
     const managedStatus = useManagedServerStatus(!isDemo, invoke);
+    const tailscaleDetected = managedStatus.data ? !!managedStatus.data.tailscale_ip : undefined;
     const canHost = !managedStatus.isError && (managedStatus.data?.supported ?? true);
     const [setupChoice, setSetupChoice] = useState<"connect" | "host" | null>(null);
     // A new device answers one question first: connect to an existing server, or host one here.
@@ -466,7 +490,16 @@ function SyncControls({
                                     onClick={onToggleDevTailscale}
                                     className="px-3 py-1.5 rounded bg-amber-800/60 hover:bg-amber-700/70 text-amber-100 text-xs font-medium"
                                 >
-                                    {devTailscaleOn ? "Tailscale: On" : "Tailscale: Off"}
+                                    {devTailscaleOn ? "Tailscale: Detected" : "Tailscale: Not detected"}
+                                </button>
+                            )}
+                            {onToggleDevLocalIp && (
+                                <button
+                                    type="button"
+                                    onClick={onToggleDevLocalIp}
+                                    className="px-3 py-1.5 rounded bg-amber-800/60 hover:bg-amber-700/70 text-amber-100 text-xs font-medium"
+                                >
+                                    {devLocalIpOn ? "Local IP: Detected" : "Local IP: None"}
                                 </button>
                             )}
                             {onResetSimulation && (
@@ -497,7 +530,7 @@ function SyncControls({
                                 <div className="mt-1 text-sm text-gray-400">Download the sync server here. Your other devices sync with this computer.</div>
                             </button>
                         </div>
-                        <TailscaleHint />
+                        <TailscaleHint tailscaleDetected={tailscaleDetected} />
                     </section>
                 )}
                 {!isDemo && (!choosingSetup || setupStep === "host") && <ManagedServer
@@ -537,6 +570,7 @@ function SyncControls({
                             {serverIp && <button type="button" onClick={() => {setIsChangingServer(false); setServerError(null); setIpInput("");}} className="px-4 py-2 rounded bg-gray-700 hover:bg-gray-600">Cancel</button>}
                             {choosingSetup && canHost && <button type="button" onClick={() => {setSetupChoice(null); setServerError(null);}} className="px-4 py-2 rounded bg-gray-700 hover:bg-gray-600">Back</button>}
                         </div>
+                        {!isDemo && choosingSetup && <TailscaleHint tailscaleDetected={tailscaleDetected} />}
                     </section>
                 ) : (
                     <>

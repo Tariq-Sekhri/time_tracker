@@ -35,6 +35,7 @@ type State = {
     serverIp: string | null;
     managed: Managed;
     tailscaleRunning: boolean;
+    localIpDetected: boolean;
     local: {name: string; role: DeviceRole; active: boolean; uploaded: boolean} | null;
     remotes: Remote[];
     level: SyncLevel;
@@ -45,6 +46,7 @@ function initial(): State {
         serverIp: null,
         managed: {installed: false, running: false, bindIp: null, port: 8765},
         tailscaleRunning: true,
+        localIpDetected: true,
         local: null,
         remotes: [
             {uuid: "dev-laptop", name: "Laptop", role: "logger", tracking: false, active: true, inCal: true, inStats: true},
@@ -93,6 +95,17 @@ export function setDevTailscaleRunning(enabled: boolean): void {
     save();
 }
 
+/** Whether the simulated dev environment reports a local LAN IP. */
+export function getDevLocalIpDetected(): boolean {
+    return state.localIpDetected;
+}
+
+/** Toggle simulated local LAN IP detection in dev mode and persist the choice. */
+export function setDevLocalIpDetected(enabled: boolean): void {
+    state.localIpDetected = enabled;
+    save();
+}
+
 /** Clear persisted dev sync state and restore the initial unconnected simulation. */
 export function resetDevSync() {
     state = initial();
@@ -121,7 +134,7 @@ function isManagedAddress(address: string | null): boolean {
     const {bindIp, port} = state.managed;
     if (normalized === `http://127.0.0.1:${port}`) return true;
     if (bindIp === "0.0.0.0") {
-        if (normalized === `http://${LAN_IP}:${port}`) return true;
+        if (state.localIpDetected && normalized === `http://${LAN_IP}:${port}`) return true;
         return state.tailscaleRunning && normalized === `http://${TAILNET_IP}:${port}`;
     }
     return !!bindIp && normalized === `http://${bindIp}:${port}`;
@@ -144,13 +157,14 @@ function devices(): Device[] {
 
 function managedStatus() {
     const {installed, running, bindIp, port} = state.managed;
+    const localIp = state.localIpDetected ? LAN_IP : null;
     const tsIp = state.tailscaleRunning ? TAILNET_IP : null;
-    const primaryIp = bindIp === "0.0.0.0" ? LAN_IP : bindIp;
+    const primaryIp = bindIp === "0.0.0.0" ? (localIp ?? tsIp) : bindIp;
     return {
         supported: true, firewall_supported: true, installed, running,
         address: installed && primaryIp ? `http://${primaryIp}:${port}` : null,
         local_address: installed ? `http://127.0.0.1:${port}` : null,
-        suggested_ip: LAN_IP, tailscale_ip: tsIp, bind_ip: bindIp, port,
+        suggested_ip: localIp, tailscale_ip: tsIp, bind_ip: bindIp, port,
     };
 }
 

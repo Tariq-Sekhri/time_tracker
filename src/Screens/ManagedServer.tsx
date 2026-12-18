@@ -58,7 +58,47 @@ export function useManagedServerStatus(enabled = true, invoke: SyncInvoker = inv
     });
 }
 
-export function TailscaleHint() {
+export function TailscaleHint({
+    tailscaleDetected,
+    hosting = false,
+}: {
+    tailscaleDetected?: boolean;
+    hosting?: boolean;
+} = {}) {
+    if (tailscaleDetected === true) {
+        return (
+            <div className="rounded-lg border border-emerald-800/60 bg-emerald-950/25 px-3.5 py-2.5 text-sm">
+                <div className="font-medium text-emerald-300">Tailscale detected</div>
+                <p className="mt-0.5 text-xs text-gray-300">
+                    Devices on the same network sync directly, and Tailscale lets you sync from anywhere.
+                </p>
+            </div>
+        );
+    }
+    if (tailscaleDetected === false) {
+        return (
+            <div className="rounded-lg border border-blue-800/70 bg-blue-950/30 p-3.5 text-sm space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-blue-200">Tailscale not detected</span>
+                    <span className="rounded-full bg-blue-900/60 px-2 py-0.5 text-xs font-medium text-blue-200">
+                        Recommended
+                    </span>
+                </div>
+                <p className="text-gray-300">
+                    {hosting
+                        ? "Without Tailscale, only devices on the same network can sync. It's recommended to download Tailscale on this computer and your other devices to sync from anywhere."
+                        : "Devices on the same network sync directly. To sync from anywhere, it's recommended to download Tailscale on each device."}
+                </p>
+                <button
+                    type="button"
+                    className="rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500"
+                    onClick={() => void openUrl("https://tailscale.com/download")}
+                >
+                    Download Tailscale
+                </button>
+            </div>
+        );
+    }
     return <p className="text-sm text-gray-400">
         Devices on the same network sync directly. To sync from anywhere, install{" "}
         <TailscaleLink />{" "}
@@ -131,9 +171,7 @@ export function ManagedServer({hasServerConnection, onConnect, setupMode = false
         server.suggested_ip
             ? {
                 kind: "local",
-                sentence: "Your local IP is",
                 label: "Your local IP",
-                setupCaption: "Same network",
                 adminCaption: "Same network",
                 ip: server.suggested_ip,
                 copiedLabel: "Local IP copied.",
@@ -142,9 +180,7 @@ export function ManagedServer({hasServerConnection, onConnect, setupMode = false
         server.tailscale_ip
             ? {
                 kind: "tailscale",
-                sentence: "Your Tailscale IP is",
                 label: "Your Tailscale IP",
-                setupCaption: "Sync from anywhere",
                 adminCaption: "From anywhere",
                 ip: server.tailscale_ip,
                 copiedLabel: "Tailscale IP copied.",
@@ -182,28 +218,37 @@ export function ManagedServer({hasServerConnection, onConnect, setupMode = false
             manage.mutate({command: "managed_server_setup", args: {address: "0.0.0.0", port: Number(port)}});
         }}>
             <div className="space-y-2">
-                {detectedAddresses.length > 0 ? detectedAddresses.map(entry => (
-                    <div key={entry.kind} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-800 bg-gray-950/60 px-3.5 py-2.5 text-sm">
+                {server.suggested_ip ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-800 bg-gray-950/60 px-3.5 py-2.5 text-sm">
                         <span>
-                            {entry.sentence}{" "}
-                            <code className="select-all font-mono text-white">{formatHostAddress(entry.ip, port)}</code>
+                            Your local IP is{" "}
+                            <code className="select-all font-mono text-white">{formatHostAddress(server.suggested_ip, port)}</code>
                         </span>
-                        <span className="text-xs text-gray-400">{entry.setupCaption}</span>
+                        <span className="text-xs text-gray-400">Same network</span>
                     </div>
-                )) : (
+                ) : (
                     <p className="text-sm text-gray-400">
-                        No network IP detected right now. This computer can still connect locally.
+                        No local network IP detected right now. This computer can still connect locally.
                     </p>
+                )}
+                {server.tailscale_ip && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-800 bg-gray-950/60 px-3.5 py-2.5 text-sm">
+                        <span>
+                            Your Tailscale IP is{" "}
+                            <code className="select-all font-mono text-white">{formatHostAddress(server.tailscale_ip, port)}</code>
+                        </span>
+                        <span className="text-xs text-gray-400">Sync from anywhere</span>
+                    </div>
                 )}
             </div>
             {server.tailscale_ip ? (
                 <p className="text-sm text-gray-400">
-                    Devices on the same network can use your local IP. To sync from anywhere, install{" "}
+                    Devices on the same network can use your local IP. Devices with{" "}
                     <TailscaleLink />{" "}
-                    on your other devices and use your Tailscale IP.
+                    can sync from anywhere using your Tailscale IP.
                 </p>
             ) : (
-                <TailscaleHint />
+                <TailscaleHint tailscaleDetected={false} hosting />
             )}
             {!showPortEdit && !server.installed ? (
                 <div>
@@ -255,9 +300,9 @@ export function ManagedServer({hasServerConnection, onConnect, setupMode = false
                             </div>
                         );
                     }) : (
-                        <p className="text-sm text-gray-400">No network IP is currently detected.</p>
+                        <p className="text-sm text-gray-400">No local network IP is currently detected.</p>
                     )}
-                    {!server.tailscale_ip && <TailscaleHint />}
+                    {!server.tailscale_ip && <TailscaleHint tailscaleDetected={false} hosting />}
                 </div>
             ) : server.address ? (
                 <div className="flex flex-wrap items-center gap-2">
