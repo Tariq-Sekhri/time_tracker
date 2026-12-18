@@ -150,9 +150,9 @@ function load(): State {
             : base.remotes;
         const local = parsed.local
             ? {
-                lastSyncId: parsed.local.uploaded ? 1 : 0,
-                lastLogAt: null,
                 ...parsed.local,
+                lastSyncId: typeof parsed.local.lastSyncId === "number" ? parsed.local.lastSyncId : (parsed.local.uploaded ? 1 : 0),
+                lastLogAt: parsed.local.lastLogAt === undefined ? null : parsed.local.lastLogAt,
             }
             : null;
         return {
