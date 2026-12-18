@@ -17,6 +17,9 @@ type ServerStatus = {
     tailscale_ip: string | null;
     bind_ip: string | null;
     port: number;
+    installed_version: string | null;
+    latest_version: string | null;
+    update_available: boolean;
 };
 
 const button = "rounded bg-gray-700 px-3 py-2 text-sm hover:bg-gray-600 disabled:opacity-50";
@@ -134,10 +137,22 @@ export function ManagedServer({
             setFeedback(undefined);
             return invoke<ServerStatus>(command, args);
         },
-        onSuccess: (updated) => {
+        onSuccess: (updated, {command}) => {
             queryClient.setQueryData(statusKey, updated);
             setEditing(false);
             if (updated.running) setShowControls(true);
+            if (command === "managed_server_check_update") {
+                if (updated.update_available && updated.latest_version) {
+                    setFeedback(`Update available: v${updated.latest_version}`);
+                } else if (updated.installed_version) {
+                    setFeedback(`Server is up to date (v${updated.installed_version}).`);
+                }
+            } else if (command === "managed_server_update") {
+                if (updated.installed_version) {
+                    setFeedback(`Sync server updated to v${updated.installed_version}.`);
+                }
+                void queryClient.invalidateQueries({queryKey: ["sync"]});
+            }
         },
         onSettled: () => void queryClient.invalidateQueries({queryKey: statusKey}),
     });
@@ -157,6 +172,7 @@ export function ManagedServer({
     }
     if (!server?.supported || (hasServerConnection && !server.installed)) return null;
     const busy = manage.isPending || admin.isPending;
+    const pendingCommand = manage.isPending ? manage.variables?.command : undefined;
     const error = manage.error ?? admin.error;
     const listeningAll = !server.bind_ip || server.bind_ip === "0.0.0.0";
     const detectedAddresses = [
@@ -195,15 +211,22 @@ export function ManagedServer({
                         {server.installed ? "Sync server on this computer" : "Host a sync server on this computer"}
                     </h2>
                     {server.installed && (
-                        <span
-                            className={`px-2.5 py-0.5 rounded-full text-xs font-medium ${
-                                server.running
-                                    ? "bg-green-900/50 text-green-300"
-                                    : "bg-gray-800 text-gray-300"
-                            }`}
-                        >
-                            {server.running ? "Running" : "Stopped"}
-                        </span>
+                        <>
+                            <span
+                                className={`px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                                    server.running
+                                        ? "bg-green-900/50 text-green-300"
+                                        : "bg-gray-800 text-gray-300"
+                                }`}
+                            >
+                                {server.running ? "Running" : "Stopped"}
+                            </span>
+                            {server.installed_version && (
+                                <span className="rounded-full bg-gray-800 px-2.5 py-0.5 font-mono text-xs text-gray-300">
+                                    v{server.installed_version}
+                                </span>
+                            )}
+                        </>
                     )}
                 </div>
                 {!editing && !setupMode && (server.installed
@@ -317,7 +340,15 @@ export function ManagedServer({
                 ) : null}
                 <div className="flex flex-wrap gap-2">
                     <button type="button" className={button} disabled={busy} onClick={() => manage.mutate({command: "managed_server_running", args: {enabled: !server.running}})}>
-                        {manage.isPending ? "Working…" : server.running ? "Stop server" : "Start server"}
+                        {pendingCommand === "managed_server_running" ? "Working…" : server.running ? "Stop server" : "Start server"}
+                    </button>
+                    {server.update_available && server.latest_version && (
+                        <button type="button" className={primary} disabled={busy} onClick={() => manage.mutate({command: "managed_server_update"})}>
+                            {pendingCommand === "managed_server_update" ? "Updating…" : `Update server (v${server.latest_version})`}
+                        </button>
+                    )}
+                    <button type="button" className={button} disabled={busy} onClick={() => manage.mutate({command: "managed_server_check_update"})}>
+                        {pendingCommand === "managed_server_check_update" ? "Checking…" : "Check for updates"}
                     </button>
                     {!server.running && <button type="button" className={button} disabled={busy} onClick={() => {
                         manage.reset();

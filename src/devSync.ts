@@ -2,7 +2,14 @@
 // page so the Sync screen can be tried end to end. Nothing here reaches a network.
 import type {Device, DeviceRole, SyncLevel} from "./api/sync.ts";
 
-type Managed = {installed: boolean; running: boolean; bindIp: string | null; port: number};
+type Managed = {
+    installed: boolean;
+    running: boolean;
+    bindIp: string | null;
+    port: number;
+    version: string;
+    latestVersion: string;
+};
 type Remote = {
     uuid: string;
     name: string;
@@ -70,7 +77,7 @@ function initial(): State {
     const nowMs = Date.now();
     return {
         serverIp: null,
-        managed: {installed: false, running: false, bindIp: null, port: 8765},
+        managed: {installed: false, running: false, bindIp: null, port: 8765, version: "0.2.0", latestVersion: "0.2.1"},
         tailscaleRunning: true,
         localIpDetected: true,
         local: null,
@@ -155,6 +162,7 @@ function load(): State {
                 lastLogAt: parsed.local.lastLogAt === undefined ? null : parsed.local.lastLogAt,
             }
             : null;
+        const parsedManaged = (parsed.managed ?? {}) as Partial<Managed>;
         return {
             ...base,
             ...parsed,
@@ -162,7 +170,12 @@ function load(): State {
             remotes,
             serverLogs: Array.isArray(parsed.serverLogs) ? parsed.serverLogs : base.serverLogs,
             serverPerf: Array.isArray(parsed.serverPerf) ? parsed.serverPerf : base.serverPerf,
-            managed: {...base.managed, ...(parsed.managed ?? {})},
+            managed: {
+                ...base.managed,
+                ...parsedManaged,
+                version: typeof parsedManaged.version === "string" ? parsedManaged.version : base.managed.version,
+                latestVersion: typeof parsedManaged.latestVersion === "string" ? parsedManaged.latestVersion : base.managed.latestVersion,
+            },
         };
     } catch {
         return base;
@@ -251,16 +264,30 @@ function devices(): Device[] {
     return list;
 }
 
+function isNewerVersion(candidate: string, current: string): boolean {
+    const a = candidate.split(".").map(Number);
+    const b = current.split(".").map(Number);
+    if (a.length !== 3 || b.length !== 3) return false;
+    for (let i = 0; i < 3; i++) {
+        if (a[i] !== b[i]) return a[i] > b[i];
+    }
+    return false;
+}
+
 function managedStatus() {
-    const {installed, running, bindIp, port} = state.managed;
+    const {installed, running, bindIp, port, version, latestVersion} = state.managed;
     const localIp = state.localIpDetected ? LAN_IP : null;
     const tsIp = state.tailscaleRunning ? TAILNET_IP : null;
     const primaryIp = bindIp === "0.0.0.0" ? (localIp ?? tsIp) : bindIp;
+    const installedVersion = installed ? version : null;
     return {
         supported: true, firewall_supported: true, installed, running,
         address: installed && primaryIp ? `http://${primaryIp}:${port}` : null,
         local_address: installed ? `http://127.0.0.1:${port}` : null,
         suggested_ip: localIp, tailscale_ip: tsIp, bind_ip: bindIp, port,
+        installed_version: installedVersion,
+        latest_version: latestVersion,
+        update_available: installedVersion !== null && isNewerVersion(latestVersion, installedVersion),
     };
 }
 
@@ -397,13 +424,21 @@ async function run(command: string, args: Record<string, any>): Promise<unknown>
                 throw new Error("Enter a valid port (1–65535).");
             }
             await wait(state.managed.installed ? 400 : 1200);
-            state.managed = {installed: true, running: true, bindIp: address, port};
+            state.managed = {...state.managed, installed: true, running: true, bindIp: address, port};
             return managedStatus();
         }
         case "managed_server_running":
             await wait(400);
             if (!state.managed.installed) throw new Error("Set up a sync server first.");
             state.managed.running = !!args.enabled;
+            return managedStatus();
+        case "managed_server_check_update":
+            await wait(300);
+            return managedStatus();
+        case "managed_server_update":
+            await wait(800);
+            if (!state.managed.installed) throw new Error("Set up a sync server first.");
+            state.managed = {...state.managed, version: state.managed.latestVersion};
             return managedStatus();
         case "managed_server_devices": {
             const list = state.remotes.map(device => ({

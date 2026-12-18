@@ -1,13 +1,18 @@
 use anyhow::{anyhow, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use minisign_verify::{PublicKey, Signature};
-use reqwest::{Method, Response};
+use reqwest::{Method, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
+    ffi::OsString,
     net::{Ipv4Addr, SocketAddrV4, UdpSocket},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::OnceLock,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    },
     time::Duration,
 };
 use tauri::AppHandle;
@@ -15,14 +20,50 @@ use tokio::{fs, sync::Mutex};
 
 use crate::db::Error;
 
-const VERSION: &str = "0.2.0";
+const FALLBACK_VERSION: &str = "0.2.0";
 const DOWNLOAD_ROOT: &str =
     "https://github.com/Tariq-Sekhri/Time-Tracker-Backend/releases/download";
+const LATEST_MANIFEST_URL: &str =
+    "https://github.com/Tariq-Sekhri/Time-Tracker-Backend/releases/latest/download/latest.json";
+const LATEST_MANIFEST_SIG_URL: &str =
+    "https://github.com/Tariq-Sekhri/Time-Tracker-Backend/releases/latest/download/latest.json.sig";
 const MAX_BINARY_SIZE: u64 = 64 * 1024 * 1024;
+const MAX_MANIFEST_SIZE: u64 = 64 * 1024;
+const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 // Beta defaults to another port so its server can run beside the real one.
 const DEFAULT_PORT: u16 = if crate::instance::IS_BETA { 8766 } else { 8765 };
 static CONTROL: Mutex<()> = Mutex::const_new(());
 static LOCAL_HTTP: OnceLock<reqwest::Client> = OnceLock::new();
+static LATEST_VERSION: OnceLock<std::sync::Mutex<Option<String>>> = OnceLock::new();
+static UPDATE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug)]
+struct MissingReleaseManifest;
+
+impl std::fmt::Display for MissingReleaseManifest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Release manifest is not available yet")
+    }
+}
+
+impl std::error::Error for MissingReleaseManifest {}
+
+struct UpdateGuard;
+
+impl UpdateGuard {
+    fn try_acquire() -> Option<Self> {
+        UPDATE_IN_PROGRESS
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for UpdateGuard {
+    fn drop(&mut self) {
+        UPDATE_IN_PROGRESS.store(false, Ordering::Release);
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 struct Config {
@@ -34,6 +75,35 @@ struct Config {
 #[derive(Deserialize)]
 struct Ready {
     admin_port: u16,
+    #[serde(default)]
+    version: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct InstalledRelease {
+    version: String,
+    asset: String,
+}
+
+#[derive(Deserialize)]
+struct ReleaseManifest {
+    version: String,
+    platforms: HashMap<String, PlatformAsset>,
+}
+
+#[derive(Deserialize)]
+struct PlatformAsset {
+    asset: String,
+    url: String,
+    signature_url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ResolvedPackage {
+    version: String,
+    asset: String,
+    url: String,
+    signature_url: String,
 }
 
 #[derive(Serialize)]
@@ -48,10 +118,17 @@ pub struct Status {
     tailscale_ip: Option<Ipv4Addr>,
     bind_ip: Option<Ipv4Addr>,
     port: u16,
+    installed_version: Option<String>,
+    latest_version: Option<String>,
+    update_available: bool,
 }
 
 fn root() -> PathBuf {
     crate::instance::data_dir().join("sync-server")
+}
+
+fn program_dir() -> PathBuf {
+    root().join("program")
 }
 
 fn distribution() -> Option<(&'static str, &'static str)> {
@@ -62,22 +139,132 @@ fn distribution() -> Option<(&'static str, &'static str)> {
     }
 }
 
-fn asset_name() -> Result<String> {
-    let (platform, extension) = distribution()
-        .ok_or_else(|| anyhow!("Sync server installation is unavailable on this platform"))?;
-    Ok(format!(
-        "time-tracker-backend-{VERSION}-{platform}{extension}"
-    ))
+fn asset_name_for(version: &str, platform: &str, extension: &str) -> String {
+    format!("time-tracker-backend-{version}-{platform}{extension}")
 }
 
-fn executable() -> Result<PathBuf> {
-    Ok(root().join("program").join(asset_name()?))
+fn fallback_package() -> Result<ResolvedPackage> {
+    let (platform, extension) = distribution()
+        .ok_or_else(|| anyhow!("Sync server installation is unavailable on this platform"))?;
+    let asset = asset_name_for(FALLBACK_VERSION, platform, extension);
+    let url = format!("{DOWNLOAD_ROOT}/v{FALLBACK_VERSION}/{asset}");
+    let signature_url = format!("{url}.sig");
+    Ok(ResolvedPackage {
+        version: FALLBACK_VERSION.to_string(),
+        asset,
+        url,
+        signature_url,
+    })
+}
+
+/// Stable executable path so updates preserve existing firewall rules.
+fn stable_executable() -> Result<PathBuf> {
+    let (_, extension) = distribution()
+        .ok_or_else(|| anyhow!("Sync server installation is unavailable on this platform"))?;
+    Ok(program_dir().join(format!("time-tracker-backend{extension}")))
+}
+
+fn staged_executable() -> Result<PathBuf> {
+    let (_, extension) = distribution()
+        .ok_or_else(|| anyhow!("Sync server installation is unavailable on this platform"))?;
+    Ok(program_dir().join(format!("time-tracker-backend.staged{extension}")))
+}
+
+fn backup_executable() -> Result<PathBuf> {
+    let (_, extension) = distribution()
+        .ok_or_else(|| anyhow!("Sync server installation is unavailable on this platform"))?;
+    Ok(program_dir().join(format!("time-tracker-backend.prev{extension}")))
+}
+
+fn metadata_path() -> PathBuf {
+    program_dir().join("installed.json")
+}
+
+fn staged_metadata_path() -> PathBuf {
+    program_dir().join("installed.staged.json")
+}
+
+fn backup_metadata_path() -> PathBuf {
+    program_dir().join("installed.prev.json")
+}
+
+fn legacy_executable() -> Result<PathBuf> {
+    Ok(program_dir().join(fallback_package()?.asset))
 }
 
 fn signature_path(executable: &Path) -> PathBuf {
     let mut path = executable.as_os_str().to_owned();
     path.push(".sig");
     path.into()
+}
+
+fn read_installed() -> Option<InstalledRelease> {
+    let bytes = std::fs::read(metadata_path()).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn active_executable_and_meta() -> Result<Option<(PathBuf, InstalledRelease)>> {
+    let stable = stable_executable()?;
+    if stable.is_file() && signature_path(&stable).is_file() {
+        if let Some(meta) = read_installed() {
+            return Ok(Some((stable, meta)));
+        }
+    }
+    let legacy = legacy_executable()?;
+    if legacy.is_file() && signature_path(&legacy).is_file() {
+        let fallback = fallback_package()?;
+        return Ok(Some((
+            legacy,
+            InstalledRelease {
+                version: fallback.version,
+                asset: fallback.asset,
+            },
+        )));
+    }
+    Ok(None)
+}
+
+fn parse_semver(value: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = value.split('.');
+    let major = parts.next()?;
+    let minor = parts.next()?;
+    let patch = parts.next()?;
+    if parts.next().is_some()
+        || [major, minor, patch]
+            .iter()
+            .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    Some((
+        major.parse().ok()?,
+        minor.parse().ok()?,
+        patch.parse().ok()?,
+    ))
+}
+
+fn is_newer(candidate: &str, current: &str) -> bool {
+    match (parse_semver(candidate), parse_semver(current)) {
+        (Some(cand), Some(cur)) => cand > cur,
+        _ => false,
+    }
+}
+
+fn cached_latest_version() -> Option<String> {
+    LATEST_VERSION
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+fn set_latest_version(version: &str) {
+    if let Ok(mut guard) = LATEST_VERSION
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+    {
+        *guard = Some(version.to_string());
+    }
 }
 
 /// The local address the system would use to reach `target`. Nothing is sent.
@@ -131,22 +318,35 @@ fn public_key(app: &AppHandle) -> Result<PublicKey> {
     )?)?)
 }
 
-fn verify(app: &AppHandle, bytes: &[u8], signature: &[u8]) -> Result<()> {
+fn verify(app: &AppHandle, bytes: &[u8], signature: &[u8], expected_file: &str) -> Result<()> {
     let signature = Signature::decode(std::str::from_utf8(&STANDARD.decode(signature)?)?)?;
-    let asset = asset_name()?;
     anyhow::ensure!(
         signature
             .trusted_comment()
             .split_ascii_whitespace()
-            .any(|field| field.strip_prefix("file:") == Some(asset.as_str())),
+            .any(|field| field.strip_prefix("file:") == Some(expected_file)),
         "The signed server package has an unexpected filename"
     );
     public_key(app)?.verify(bytes, &signature, false)?;
     Ok(())
 }
 
+fn external_http() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(120))
+        .build()?)
+}
+
 async fn download(client: &reqwest::Client, url: &str, limit: u64) -> Result<Vec<u8>> {
-    let mut response = client.get(url).send().await?.error_for_status()?;
+    let response = client.get(url).send().await?;
+    if response.status() == StatusCode::NOT_FOUND
+        && (url == LATEST_MANIFEST_URL || url == LATEST_MANIFEST_SIG_URL)
+    {
+        return Err(anyhow!(MissingReleaseManifest));
+    }
+    let mut response = response.error_for_status()?;
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         anyhow::ensure!(
@@ -158,33 +358,75 @@ async fn download(client: &reqwest::Client, url: &str, limit: u64) -> Result<Vec
     Ok(bytes)
 }
 
-async fn install(app: &AppHandle) -> Result<()> {
-    let executable = executable()?;
-    let sig_path = signature_path(&executable);
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(120))
-        .build()?;
-    let url = format!("{DOWNLOAD_ROOT}/v{VERSION}/{}", asset_name()?);
-    let (bytes, signature) = tokio::try_join!(download(&client, &url, MAX_BINARY_SIZE), async {
-        download(&client, &format!("{url}.sig"), 8192).await
-    },)
-    .context("Couldn't download the Time Tracker server package")?;
-    verify(app, &bytes, &signature).context("Couldn't verify the server package signature")?;
-    fs::create_dir_all(executable.parent().context("Missing install directory")?).await?;
-    write_atomic(&sig_path, &signature).await?;
-    write_atomic(&executable, &bytes).await?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).await?;
+fn parse_and_validate_manifest(
+    bytes: &[u8],
+    platform: &str,
+    extension: &str,
+) -> Result<ResolvedPackage> {
+    let manifest: ReleaseManifest =
+        serde_json::from_slice(bytes).context("Invalid sync server release manifest")?;
+    anyhow::ensure!(
+        parse_semver(&manifest.version).is_some(),
+        "Release manifest has an invalid version"
+    );
+    let entry = manifest
+        .platforms
+        .get(platform)
+        .with_context(|| format!("No sync server release for {platform}"))?;
+    let expected_asset = asset_name_for(&manifest.version, platform, extension);
+    anyhow::ensure!(
+        entry.asset == expected_asset,
+        "Release manifest named an unexpected package file"
+    );
+    let expected_url = format!("{DOWNLOAD_ROOT}/v{}/{expected_asset}", manifest.version);
+    anyhow::ensure!(
+        entry.url == expected_url,
+        "Release manifest used an unexpected download URL"
+    );
+    let expected_sig_url = format!("{expected_url}.sig");
+    anyhow::ensure!(
+        entry.signature_url == expected_sig_url,
+        "Release manifest used an unexpected signature URL"
+    );
+    Ok(ResolvedPackage {
+        version: manifest.version,
+        asset: expected_asset,
+        url: expected_url,
+        signature_url: expected_sig_url,
+    })
+}
+
+async fn fetch_latest_package(app: &AppHandle) -> Result<ResolvedPackage> {
+    let (platform, extension) = distribution()
+        .ok_or_else(|| anyhow!("Sync server installation is unavailable on this platform"))?;
+    let client = external_http()?;
+    let (manifest_bytes, signature_bytes) = tokio::try_join!(
+        download(&client, LATEST_MANIFEST_URL, MAX_MANIFEST_SIZE),
+        download(&client, LATEST_MANIFEST_SIG_URL, 8192),
+    )?;
+    verify(app, &manifest_bytes, &signature_bytes, "latest.json")
+        .context("Couldn't verify the sync server update manifest")?;
+    let package = parse_and_validate_manifest(&manifest_bytes, platform, extension)?;
+    set_latest_version(&package.version);
+    Ok(package)
+}
+
+async fn resolve_install_package(app: &AppHandle) -> Result<ResolvedPackage> {
+    match fetch_latest_package(app).await {
+        Ok(package) => Ok(package),
+        Err(error) if error.is::<MissingReleaseManifest>() => fallback_package(),
+        Err(error) => Err(error),
     }
-    Ok(())
+}
+
+fn pending_path(path: &Path) -> PathBuf {
+    let mut temp = OsString::from(path.as_os_str());
+    temp.push(".pending");
+    PathBuf::from(temp)
 }
 
 async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let temporary = path.with_extension("pending");
+    let temporary = pending_path(path);
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -196,6 +438,159 @@ async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     drop(file);
     fs::rename(temporary, path).await?;
     Ok(())
+}
+
+async fn remove_if_exists(path: &Path) -> Result<()> {
+    match fs::remove_file(path).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn rename_with_retry(from: &Path, to: &Path) -> Result<()> {
+    for attempt in 0..30 {
+        match fs::rename(from, to).await {
+            Ok(()) => return Ok(()),
+            Err(error) if attempt < 29 && is_retryable_lock_error(&error) => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    unreachable!()
+}
+
+fn is_retryable_lock_error(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::PermissionDenied
+        || matches!(error.raw_os_error(), Some(5 | 32))
+}
+
+async fn cleanup_staged() {
+    if let Ok(staged) = staged_executable() {
+        let _ = remove_if_exists(&staged).await;
+        let _ = remove_if_exists(&signature_path(&staged)).await;
+    }
+    let _ = remove_if_exists(&staged_metadata_path()).await;
+}
+
+async fn cleanup_backup() {
+    if let Ok(backup) = backup_executable() {
+        let _ = remove_if_exists(&backup).await;
+        let _ = remove_if_exists(&signature_path(&backup)).await;
+    }
+    let _ = remove_if_exists(&backup_metadata_path()).await;
+}
+
+async fn cleanup_legacy() {
+    if let Ok(legacy) = legacy_executable() {
+        let _ = remove_if_exists(&legacy).await;
+        let _ = remove_if_exists(&signature_path(&legacy)).await;
+    }
+}
+
+async fn stage_package(app: &AppHandle, pkg: &ResolvedPackage) -> Result<()> {
+    let client = external_http()?;
+    let (bytes, signature) = tokio::try_join!(
+        download(&client, &pkg.url, MAX_BINARY_SIZE),
+        download(&client, &pkg.signature_url, 8192),
+    )
+    .context("Couldn't download the Time Tracker server package")?;
+    verify(app, &bytes, &signature, &pkg.asset)
+        .context("Couldn't verify the server package signature")?;
+
+    let staged = staged_executable()?;
+    fs::create_dir_all(staged.parent().context("Missing install directory")?).await?;
+    let meta = InstalledRelease {
+        version: pkg.version.clone(),
+        asset: pkg.asset.clone(),
+    };
+    let meta_bytes = serde_json::to_vec_pretty(&meta).map_err(anyhow::Error::from)?;
+    write_atomic(&signature_path(&staged), &signature).await?;
+    write_atomic(&staged, &bytes).await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o700)).await?;
+    }
+    write_atomic(&staged_metadata_path(), &meta_bytes).await?;
+    Ok(())
+}
+
+async fn swap_staged_into_active_locked() -> Result<bool> {
+    let stable = stable_executable()?;
+    let stable_sig = signature_path(&stable);
+    let meta = metadata_path();
+    let backup = backup_executable()?;
+    let backup_sig = signature_path(&backup);
+    let backup_meta = backup_metadata_path();
+    let staged = staged_executable()?;
+    let staged_sig = signature_path(&staged);
+    let staged_meta = staged_metadata_path();
+
+    cleanup_backup().await;
+    let had_stable = stable.is_file();
+    if had_stable {
+        rename_with_retry(&stable, &backup).await?;
+        if stable_sig.is_file() {
+            let _ = rename_with_retry(&stable_sig, &backup_sig).await;
+        }
+        if meta.is_file() {
+            let _ = rename_with_retry(&meta, &backup_meta).await;
+        }
+    }
+
+    if let Err(error) = async {
+        rename_with_retry(&staged_sig, &stable_sig).await?;
+        rename_with_retry(&staged, &stable).await?;
+        rename_with_retry(&staged_meta, &meta).await?;
+        Ok::<(), anyhow::Error>(())
+    }
+    .await
+    {
+        if had_stable && backup.is_file() {
+            let _ = remove_if_exists(&stable).await;
+            let _ = remove_if_exists(&stable_sig).await;
+            let _ = remove_if_exists(&meta).await;
+            let _ = rename_with_retry(&backup, &stable).await;
+            if backup_sig.is_file() {
+                let _ = rename_with_retry(&backup_sig, &stable_sig).await;
+            }
+            if backup_meta.is_file() {
+                let _ = rename_with_retry(&backup_meta, &meta).await;
+            }
+        }
+        return Err(error);
+    }
+
+    Ok(had_stable)
+}
+
+async fn rollback_backup_locked() {
+    let Ok(stable) = stable_executable() else {
+        return;
+    };
+    let Ok(backup) = backup_executable() else {
+        return;
+    };
+    if !backup.is_file() {
+        return;
+    }
+    let stable_sig = signature_path(&stable);
+    let backup_sig = signature_path(&backup);
+    let meta = metadata_path();
+    let backup_meta = backup_metadata_path();
+
+    let _ = remove_if_exists(&stable).await;
+    let _ = remove_if_exists(&stable_sig).await;
+    let _ = remove_if_exists(&meta).await;
+    let _ = rename_with_retry(&backup, &stable).await;
+    if backup_sig.is_file() {
+        let _ = rename_with_retry(&backup_sig, &stable_sig).await;
+    }
+    if backup_meta.is_file() {
+        let _ = rename_with_retry(&backup_meta, &meta).await;
+    }
 }
 
 fn local_http() -> &'static reqwest::Client {
@@ -248,15 +643,15 @@ async fn call_admin(
 ) -> Result<Response> {
     let response = call_raw(config, method, path, body).await?;
     let status = response.status();
-    if status == reqwest::StatusCode::METHOD_NOT_ALLOWED
-        || (outdated_on_not_found && status == reqwest::StatusCode::NOT_FOUND)
+    if status == StatusCode::METHOD_NOT_ALLOWED
+        || (outdated_on_not_found && status == StatusCode::NOT_FOUND)
     {
         anyhow::bail!("Update the local sync server to use this admin feature");
     }
-    if status == reqwest::StatusCode::BAD_REQUEST {
+    if status == StatusCode::BAD_REQUEST {
         anyhow::bail!("Invalid value provided");
     }
-    if status == reqwest::StatusCode::NOT_FOUND {
+    if status == StatusCode::NOT_FOUND {
         anyhow::bail!("The selected item no longer exists on the server");
     }
     Ok(response.error_for_status()?)
@@ -264,6 +659,25 @@ async fn call_admin(
 
 async fn running(config: &Config) -> bool {
     call(config, Method::GET, "health", None).await.is_ok()
+}
+
+async fn read_ready_version() -> Option<String> {
+    let bytes = fs::read(root().join("ready.json")).await.ok()?;
+    let ready: Ready = serde_json::from_slice(&bytes).ok()?;
+    ready.version
+}
+
+async fn stop_process(config: &Config) -> Result<()> {
+    if running(config).await {
+        call(config, Method::POST, "stop", None).await?;
+        for _ in 0..50 {
+            if !running(config).await && !root().join("ready.json").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    Ok(())
 }
 
 async fn state() -> Result<Status> {
@@ -276,6 +690,25 @@ async fn state() -> Result<Status> {
     let port = config.as_ref().map_or(DEFAULT_PORT, |config| config.port);
     let local_ip = suggested_ip();
     let ts_ip = tailscale_ip();
+    let running_version = if running {
+        read_ready_version().await
+    } else {
+        None
+    };
+    let file_version = active_executable_and_meta()
+        .ok()
+        .flatten()
+        .map(|(_, meta)| meta.version);
+    let installed_version = if installed {
+        running_version.or(file_version)
+    } else {
+        None
+    };
+    let latest_version = cached_latest_version();
+    let update_available = match (&installed_version, &latest_version) {
+        (Some(cur), Some(latest)) => is_newer(latest, cur),
+        _ => false,
+    };
     Ok(Status {
         supported: distribution().is_some(),
         firewall_supported: cfg!(windows),
@@ -293,6 +726,9 @@ async fn state() -> Result<Status> {
         tailscale_ip: ts_ip,
         bind_ip: config.map(|config| config.address),
         port,
+        installed_version,
+        latest_version,
+        update_available,
     })
 }
 
@@ -300,26 +736,8 @@ fn enabled_file() -> PathBuf {
     root().join("start-with-desktop")
 }
 
-async fn start(app: &AppHandle, config: &Config) -> Result<()> {
-    if running(config).await {
-        return Ok(());
-    }
-    let executable = executable()?;
-    let signature_file = signature_path(&executable);
-    let installed = async {
-        let bytes = fs::read(&executable).await?;
-        let signature = fs::read(&signature_file).await?;
-        verify(app, &bytes, &signature)
-    }
-    .await;
-    if installed.is_err() {
-        install(app).await?;
-    }
-    match fs::remove_file(root().join("ready.json")).await {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
+async fn spawn_and_wait(executable: &Path, config: &Config) -> Result<()> {
+    remove_if_exists(&root().join("ready.json")).await?;
     let output = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -336,7 +754,10 @@ async fn start(app: &AppHandle, config: &Config) -> Result<()> {
     let mut child = command.spawn()?;
     for _ in 0..80 {
         if let Some(status) = child.try_wait()? {
-            anyhow::bail!("Sync server exited ({status}). Check that the selected address is available and port {} is free.", config.port);
+            anyhow::bail!(
+                "Sync server exited ({status}). Check that the selected address is available and port {} is free.",
+                config.port
+            );
         }
         if running(config).await {
             tokio::spawn(async move {
@@ -350,21 +771,151 @@ async fn start(app: &AppHandle, config: &Config) -> Result<()> {
     anyhow::bail!("The sync server didn't start in time");
 }
 
+async fn ensure_verified_binary_locked(app: &AppHandle) -> Result<(PathBuf, InstalledRelease)> {
+    if let Some((executable, meta)) = active_executable_and_meta()? {
+        let verified = async {
+            let bytes = fs::read(&executable).await?;
+            let signature = fs::read(&signature_path(&executable)).await?;
+            verify(app, &bytes, &signature, &meta.asset)
+        }
+        .await;
+        if verified.is_ok() {
+            return Ok((executable, meta));
+        }
+    }
+
+    let pkg = resolve_install_package(app).await?;
+    stage_package(app, &pkg).await?;
+    swap_staged_into_active_locked().await?;
+    cleanup_backup().await;
+    cleanup_legacy().await;
+    active_executable_and_meta()?
+        .context("Sync server installation is incomplete after download")
+}
+
+async fn start(app: &AppHandle, config: &Config) -> Result<()> {
+    if running(config).await {
+        return Ok(());
+    }
+    let (executable, _) = ensure_verified_binary_locked(app).await?;
+    spawn_and_wait(&executable, config).await
+}
+
+async fn apply_update(app: &AppHandle, pkg: &ResolvedPackage) -> Result<bool> {
+    if let Some((_, cur)) = active_executable_and_meta()? {
+        if !is_newer(&pkg.version, &cur.version) {
+            return Ok(false);
+        }
+    }
+
+    stage_package(app, pkg).await?;
+    let _guard = CONTROL.lock().await;
+
+    if let Some((_, cur)) = active_executable_and_meta()? {
+        if !is_newer(&pkg.version, &cur.version) {
+            cleanup_staged().await;
+            return Ok(false);
+        }
+    }
+
+    let config = configuration()?;
+    let was_running = match &config {
+        Some(config) => running(config).await,
+        None => false,
+    };
+    if let Some(config) = config.as_ref().filter(|_| was_running) {
+        if let Err(error) = stop_process(config).await {
+            cleanup_staged().await;
+            return Err(error);
+        }
+    }
+
+    let had_backup = match swap_staged_into_active_locked().await {
+        Ok(had_backup) => had_backup,
+        Err(error) => {
+            cleanup_staged().await;
+            if was_running {
+                if let (Some(config), Some((exe, _))) =
+                    (config.as_ref(), active_executable_and_meta()?.as_ref())
+                {
+                    let _ = spawn_and_wait(exe, config).await;
+                }
+            }
+            return Err(error);
+        }
+    };
+
+    if was_running {
+        if let Some(config) = config.as_ref() {
+            let start_result = match stable_executable() {
+                Ok(exe) => spawn_and_wait(&exe, config).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = start_result {
+                if had_backup {
+                    rollback_backup_locked().await;
+                }
+                if let Some((exe, _)) = active_executable_and_meta()? {
+                    let _ = spawn_and_wait(&exe, config).await;
+                }
+                return Err(error);
+            }
+        }
+    }
+
+    cleanup_backup().await;
+    cleanup_legacy().await;
+    Ok(true)
+}
+
+async fn background_update_loop(app: AppHandle) {
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    loop {
+        if matches!(configuration(), Ok(Some(_))) {
+            if let Some(_guard) = UpdateGuard::try_acquire() {
+                let result: Result<Option<String>> = async {
+                    let pkg = fetch_latest_package(&app).await?;
+                    let applied = apply_update(&app, &pkg).await?;
+                    Ok(applied.then_some(pkg.version))
+                }
+                .await;
+                match result {
+                    Ok(Some(version)) => crate::logger::Log::info(format!(
+                        "Updated managed sync server to v{version}"
+                    )),
+                    Ok(None) => {}
+                    Err(error) => {
+                        if !error.is::<MissingReleaseManifest>() {
+                            crate::logger::Log::warn(format!(
+                                "Sync server update check failed: {error}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(UPDATE_CHECK_INTERVAL).await;
+    }
+}
+
 pub async fn restore(app: AppHandle) {
-    if !crate::instance::SYNC_ENABLED || !enabled_file().is_file() {
+    if !crate::instance::SYNC_ENABLED {
         return;
     }
-    let _guard = CONTROL.lock().await;
-    let result = async {
-        if let Some(config) = configuration()? {
-            start(&app, &config).await?;
+    if enabled_file().is_file() {
+        let _guard = CONTROL.lock().await;
+        let result = async {
+            if let Some(config) = configuration()? {
+                start(&app, &config).await?;
+            }
+            Ok::<(), anyhow::Error>(())
         }
-        Ok::<(), anyhow::Error>(())
+        .await;
+        if let Err(error) = result {
+            crate::logger::Log::warn(format!("Sync server startup failed: {error}"));
+        }
     }
-    .await;
-    if let Err(error) = result {
-        crate::logger::Log::warn(format!("Sync server startup failed: {error}"));
-    }
+    tauri::async_runtime::spawn(background_update_loop(app));
 }
 
 fn ensure_enabled() -> Result<()> {
@@ -397,16 +948,6 @@ pub async fn managed_server_setup(
         )
         .into());
     }
-    // Backend v0.2.0 binds config.address and then also 127.0.0.1 on the same port,
-    // which succeeds with 0.0.0.0 on Windows but returns EADDRINUSE on Linux.
-    #[cfg(target_os = "linux")]
-    let address = if address.is_unspecified() {
-        tailscale_ip()
-            .or_else(suggested_ip)
-            .unwrap_or(Ipv4Addr::LOCALHOST)
-    } else {
-        address
-    };
     let existing = configuration()?;
     if let Some(config) = &existing {
         if running(config).await {
@@ -423,10 +964,18 @@ pub async fn managed_server_setup(
             .await
             .map_err(anyhow::Error::from)?;
     }
-    let executable = executable()?;
-    if !executable.is_file() || !signature_path(&executable).is_file() {
-        install(&app).await?;
-    }
+    let (executable, meta) = ensure_verified_binary_locked(&app).await?;
+    // Backend v0.2.0 binds config.address and then also 127.0.0.1 on the same port,
+    // which succeeds with 0.0.0.0 on Windows but returns EADDRINUSE on Linux.
+    #[cfg(target_os = "linux")]
+    let address = if address.is_unspecified() && !is_newer(&meta.version, FALLBACK_VERSION) {
+        tailscale_ip()
+            .or_else(suggested_ip)
+            .unwrap_or(Ipv4Addr::LOCALHOST)
+    } else {
+        address
+    };
+    let _ = &meta;
     let token = existing.map(|config| config.token).unwrap_or_else(|| {
         format!(
             "{}{}",
@@ -444,7 +993,7 @@ pub async fn managed_server_setup(
         &serde_json::to_vec(&config).map_err(anyhow::Error::from)?,
     )
     .await?;
-    start(&app, &config).await?;
+    spawn_and_wait(&executable, &config).await?;
     write_atomic(&enabled_file(), b"").await?;
     Ok(state().await?)
 }
@@ -458,21 +1007,37 @@ pub async fn managed_server_running(app: AppHandle, enabled: bool) -> Result<Sta
         start(&app, &config).await?;
         write_atomic(&enabled_file(), b"").await?;
     } else {
-        if running(&config).await {
-            call(&config, Method::POST, "stop", None).await?;
-        }
-        match fs::remove_file(enabled_file()).await {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(anyhow::Error::from(error).into()),
-        }
-        for _ in 0..40 {
-            if !running(&config).await {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        stop_process(&config).await?;
+        remove_if_exists(&enabled_file()).await?;
     }
+    Ok(state().await?)
+}
+
+#[tauri::command]
+pub async fn managed_server_check_update(app: AppHandle) -> Result<Status, Error> {
+    ensure_enabled()?;
+    match fetch_latest_package(&app).await {
+        Ok(_) => Ok(state().await?),
+        Err(error) if error.is::<MissingReleaseManifest>() => {
+            Err(anyhow!("No backend update manifest is published yet").into())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[tauri::command]
+pub async fn managed_server_update(app: AppHandle) -> Result<Status, Error> {
+    ensure_enabled()?;
+    let _guard = UpdateGuard::try_acquire()
+        .context("A sync server update is already in progress")?;
+    let pkg = match fetch_latest_package(&app).await {
+        Ok(pkg) => pkg,
+        Err(error) if error.is::<MissingReleaseManifest>() => {
+            return Err(anyhow!("No backend update manifest is published yet").into());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    apply_update(&app, &pkg).await?;
     Ok(state().await?)
 }
 
@@ -691,7 +1256,11 @@ pub async fn managed_server_allow_lan() -> Result<(), Error> {
     ensure_enabled()?;
     let _guard = CONTROL.lock().await;
     let config = configuration()?.context("Set up a sync server first")?;
-    if !(config.address.is_private() || config.address.is_unspecified()) || !executable()?.is_file() {
+    let executable = active_executable_and_meta()?
+        .map(|(path, _)| path)
+        .filter(|path| path.is_file())
+        .context("Install the sync server first")?;
+    if !(config.address.is_private() || config.address.is_unspecified()) {
         return Err(
             anyhow!("Select this computer's private Wi-Fi or Ethernet address first").into(),
         );
@@ -704,7 +1273,7 @@ pub async fn managed_server_allow_lan() -> Result<(), Error> {
                 .collect::<Vec<_>>(),
         )
     }
-    let executable = executable()?.to_string_lossy().replace('\'', "''");
+    let executable = executable.to_string_lossy().replace('\'', "''");
     // A server bound to every interface needs no local-address filter on the rule.
     let local_address_filter = if config.address.is_unspecified() {
         String::new()
@@ -750,4 +1319,89 @@ pub async fn managed_server_allow_lan() -> Result<(), Error> {
 #[tauri::command]
 pub async fn managed_server_allow_lan() -> Result<(), Error> {
     Err(anyhow!("Configure your operating system's firewall for the sync server").into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_strict_semver_and_compares() {
+        assert_eq!(parse_semver("0.2.1"), Some((0, 2, 1)));
+        assert_eq!(parse_semver("1.10.0"), Some((1, 10, 0)));
+        assert_eq!(parse_semver("v0.2.1"), None);
+        assert_eq!(parse_semver("0.2"), None);
+        assert_eq!(parse_semver("0.2.1-beta"), None);
+        assert!(is_newer("0.2.1", "0.2.0"));
+        assert!(is_newer("0.3.0", "0.2.9"));
+        assert!(is_newer("1.0.0", "0.99.99"));
+        assert!(!is_newer("0.2.0", "0.2.0"));
+        assert!(!is_newer("0.1.9", "0.2.0"));
+    }
+
+    #[test]
+    fn accepts_valid_manifest_for_windows_and_linux() {
+        let manifest = br#"{
+            "version": "0.2.1",
+            "platforms": {
+                "windows-x64": {
+                    "asset": "time-tracker-backend-0.2.1-windows-x64.exe",
+                    "url": "https://github.com/Tariq-Sekhri/Time-Tracker-Backend/releases/download/v0.2.1/time-tracker-backend-0.2.1-windows-x64.exe",
+                    "signature_url": "https://github.com/Tariq-Sekhri/Time-Tracker-Backend/releases/download/v0.2.1/time-tracker-backend-0.2.1-windows-x64.exe.sig"
+                },
+                "linux-x64": {
+                    "asset": "time-tracker-backend-0.2.1-linux-x64",
+                    "url": "https://github.com/Tariq-Sekhri/Time-Tracker-Backend/releases/download/v0.2.1/time-tracker-backend-0.2.1-linux-x64",
+                    "signature_url": "https://github.com/Tariq-Sekhri/Time-Tracker-Backend/releases/download/v0.2.1/time-tracker-backend-0.2.1-linux-x64.sig"
+                }
+            }
+        }"#;
+        let win = parse_and_validate_manifest(manifest, "windows-x64", ".exe").unwrap();
+        assert_eq!(win.version, "0.2.1");
+        assert_eq!(win.asset, "time-tracker-backend-0.2.1-windows-x64.exe");
+        let linux = parse_and_validate_manifest(manifest, "linux-x64", "").unwrap();
+        assert_eq!(linux.asset, "time-tracker-backend-0.2.1-linux-x64");
+    }
+
+    #[test]
+    fn rejects_tampered_or_incomplete_manifests() {
+        let bad_url = br#"{
+            "version": "0.2.1",
+            "platforms": {
+                "windows-x64": {
+                    "asset": "time-tracker-backend-0.2.1-windows-x64.exe",
+                    "url": "https://evil.example/time-tracker-backend-0.2.1-windows-x64.exe",
+                    "signature_url": "https://evil.example/time-tracker-backend-0.2.1-windows-x64.exe.sig"
+                }
+            }
+        }"#;
+        assert!(parse_and_validate_manifest(bad_url, "windows-x64", ".exe").is_err());
+
+        let bad_asset = br#"{
+            "version": "0.2.1",
+            "platforms": {
+                "windows-x64": {
+                    "asset": "other.exe",
+                    "url": "https://github.com/Tariq-Sekhri/Time-Tracker-Backend/releases/download/v0.2.1/other.exe",
+                    "signature_url": "https://github.com/Tariq-Sekhri/Time-Tracker-Backend/releases/download/v0.2.1/other.exe.sig"
+                }
+            }
+        }"#;
+        assert!(parse_and_validate_manifest(bad_asset, "windows-x64", ".exe").is_err());
+
+        let bad_version = br#"{
+            "version": "0.2",
+            "platforms": {
+                "windows-x64": {
+                    "asset": "time-tracker-backend-0.2-windows-x64.exe",
+                    "url": "https://github.com/Tariq-Sekhri/Time-Tracker-Backend/releases/download/v0.2/time-tracker-backend-0.2-windows-x64.exe",
+                    "signature_url": "https://github.com/Tariq-Sekhri/Time-Tracker-Backend/releases/download/v0.2/time-tracker-backend-0.2-windows-x64.exe.sig"
+                }
+            }
+        }"#;
+        assert!(parse_and_validate_manifest(bad_version, "windows-x64", ".exe").is_err());
+
+        let missing_platform = br#"{"version": "0.2.1", "platforms": {}}"#;
+        assert!(parse_and_validate_manifest(missing_platform, "windows-x64", ".exe").is_err());
+    }
 }

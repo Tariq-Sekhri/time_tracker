@@ -544,6 +544,8 @@ pub fn run() {
                     managed_server::managed_server_perf,
                     managed_server::managed_server_backup,
                     managed_server::managed_server_allow_lan,
+                    managed_server::managed_server_check_update,
+                    managed_server::managed_server_update,
                     data_transfer::get_export_filter_options,
                     data_transfer::export_dataset,
                     data_transfer::import_dataset,
