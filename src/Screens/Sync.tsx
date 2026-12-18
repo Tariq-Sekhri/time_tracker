@@ -488,7 +488,7 @@ function SyncControls({
                                 <button
                                     type="button"
                                     onClick={onToggleDevTailscale}
-                                    className="px-3 py-1.5 rounded bg-amber-800/60 hover:bg-amber-700/70 text-amber-100 text-xs font-medium"
+                                    className="px-3 py-1.5 rounded border border-amber-700/50 bg-gray-800 hover:bg-gray-700 text-amber-200 text-xs font-medium"
                                 >
                                     {devTailscaleOn ? "Tailscale: Detected" : "Tailscale: Not detected"}
                                 </button>
@@ -497,7 +497,7 @@ function SyncControls({
                                 <button
                                     type="button"
                                     onClick={onToggleDevLocalIp}
-                                    className="px-3 py-1.5 rounded bg-amber-800/60 hover:bg-amber-700/70 text-amber-100 text-xs font-medium"
+                                    className="px-3 py-1.5 rounded border border-amber-700/50 bg-gray-800 hover:bg-gray-700 text-amber-200 text-xs font-medium"
                                 >
                                     {devLocalIpOn ? "Local IP: Detected" : "Local IP: None"}
                                 </button>
@@ -506,7 +506,7 @@ function SyncControls({
                                 <button
                                     type="button"
                                     onClick={onResetSimulation}
-                                    className="px-3 py-1.5 rounded bg-amber-800/60 hover:bg-amber-700/70 text-amber-100 text-xs font-medium"
+                                    className="px-3 py-1.5 rounded border border-amber-700/50 bg-gray-800 hover:bg-gray-700 text-amber-200 text-xs font-medium"
                                 >
                                     Reset simulation
                                 </button>
